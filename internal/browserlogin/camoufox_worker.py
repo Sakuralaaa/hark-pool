@@ -2,6 +2,7 @@
 """Helper worker for launching Camoufox (Camoucat) on DISPLAY=:99 with local HTTP control."""
 
 import argparse
+import contextlib
 import json
 import queue
 import sys
@@ -25,8 +26,8 @@ def main():
     parser.add_argument("--url", required=True)
     parser.add_argument("--host", required=True, help="Target domain to collect cookies for (e.g. app.hark.com)")
     parser.add_argument("--port", type=int, default=9223)
-    parser.add_argument("--width", type=int, default=1120)
-    parser.add_argument("--height", type=int, default=780)
+    parser.add_argument("--width", type=int, default=1280)
+    parser.add_argument("--height", type=int, default=800)
     args = parser.parse_args()
 
     target_host = args.host.lower().lstrip(".")
@@ -88,13 +89,23 @@ def main():
     BrowserCls, pkg_name = _import_browser()
     print(f"[browser-worker] launching {pkg_name} -> {args.url}", flush=True)
 
-    # Disable geoip/proxy lookups that can slow startup inside containers; keep anti-detect fingerprint intact.
-    with BrowserCls(
-        headless=False,
-        window=(args.width, args.height),
-        os="linux",
-        humanize=True,
-    ) as browser:
+    with contextlib.ExitStack() as stack:
+        try:
+            browser = stack.enter_context(
+                BrowserCls(
+                    headless=False,
+                    window=(args.width, args.height),
+                    humanize=True,
+                )
+            )
+        except Exception as exc:
+            print(f"[browser-worker] window-constrained launch failed ({exc}), retrying with natural fingerprint", flush=True)
+            browser = stack.enter_context(
+                BrowserCls(
+                    headless=False,
+                    humanize=True,
+                )
+            )
         context = browser.new_context(viewport={"width": args.width, "height": args.height})
         active_pages = []
 

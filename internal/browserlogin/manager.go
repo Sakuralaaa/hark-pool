@@ -191,8 +191,8 @@ func (m *Manager) Start(existingAccountID, alias string) (SessionStatus, error) 
 	_ = os.Remove("/tmp/.X99-lock")
 	_ = os.Remove("/tmp/.X11-unix/X99")
 
-	// 1. Start Xvfb
-	xvfb := exec.CommandContext(ctx, "Xvfb", displayNum, "-screen", "0", "1120x780x24", "-ac", "-nolisten", "tcp")
+	// 1. Start Xvfb at standard 1280x800 desktop resolution (compatible with Camoufox fingerprint constraints)
+	xvfb := exec.CommandContext(ctx, "Xvfb", displayNum, "-screen", "0", "1280x800x24", "-ac", "-nolisten", "tcp")
 	if err := xvfb.Start(); err != nil {
 		return cleanupOnErr(fmt.Errorf("start Xvfb: %w", err))
 	}
@@ -230,8 +230,8 @@ func (m *Manager) Start(existingAccountID, alias string) (SessionStatus, error) 
 		"--url", loginURL,
 		"--host", harkHost,
 		"--port", controlPort,
-		"--width", "1120",
-		"--height", "780",
+		"--width", "1280",
+		"--height", "800",
 	)
 	worker.Env = append(os.Environ(), "DISPLAY="+displayNum, "PYTHONUNBUFFERED=1")
 	worker.Stdout = os.Stdout
@@ -240,6 +240,23 @@ func (m *Manager) Start(existingAccountID, alias string) (SessionStatus, error) 
 		return cleanupOnErr(fmt.Errorf("start camoufox: %w", err))
 	}
 	cmds = append(cmds, worker)
+
+	// Watch worker exit so crashes surface immediately instead of leaving a black VNC screen
+	go func(cmd *exec.Cmd, sessionID string) {
+		err := cmd.Wait()
+		m.mu.Lock()
+		if m.state.SessionID == sessionID && m.state.Status == "ready" {
+			msg := "浏览器进程意外退出，请重试"
+			if err != nil {
+				msg = "浏览器启动异常退出：" + err.Error()
+			}
+			m.state = SessionStatus{Available: true, Active: false, SessionID: sessionID, Status: "failed", Message: msg}
+			m.mu.Unlock()
+			m.Stop()
+			return
+		}
+		m.mu.Unlock()
+	}(worker, sid)
 
 	// Frameless custom noVNC viewer embedded at /panel/vnc.html
 	vncURL := fmt.Sprintf("/panel/vnc.html?t=%d", time.Now().Unix())
@@ -294,7 +311,6 @@ func killCmd(cmd *exec.Cmd) {
 		return
 	}
 	_ = cmd.Process.Kill()
-	_, _ = cmd.Process.Wait()
 }
 
 func (m *Manager) watchCookies(ctx context.Context, sid, harkBase, existingAccountID, alias string) {
