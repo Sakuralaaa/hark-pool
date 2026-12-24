@@ -1,0 +1,19 @@
+services:
+  hark-pool:
+    image: ghcr.io/sakuralaaa/hark-pool:latest
+    # 如需本地源码构建，取消下面注释：
+    # build: .
+    container_name: hark-pool
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - hark_pool_data:/data
+    # 零必填环境变量；所有配置（域名、账号、API Keys、并发、超时、额度闸门）均在 Web 面板完成。
+    # 可选覆盖：
+    # environment:
+    #   PORT: "8080"
+    #   DATA_DIR: "/data"
+
+volumes:
+  hark_pool_data:

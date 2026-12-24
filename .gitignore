@@ -1,0 +1,6 @@
+/data/
+/hark-pool
+*.db
+*.db-shm
+*.db-wal
+master.key
