@@ -476,8 +476,12 @@ func parseConversation(m map[string]any) Conversation {
 // =========================================================================
 
 func (c *Client) SendMessage(ctx context.Context, convID, message, userID, idempotencyKey string, attachments []map[string]any) (string, error) {
-	if strings.TrimSpace(idempotencyKey) == "" {
+	idempotencyKey = strings.TrimSpace(idempotencyKey)
+	if idempotencyKey == "" {
 		idempotencyKey = uuid.NewString()
+	} else if _, err := uuid.Parse(idempotencyKey); err != nil {
+		// Hark strictly validates that idempotencyKey is a UUID; derive a deterministic UUIDv5.
+		idempotencyKey = uuid.NewSHA1(uuid.NameSpaceOID, []byte(idempotencyKey)).String()
 	}
 	body := map[string]any{
 		"timezone":          c.timezone,

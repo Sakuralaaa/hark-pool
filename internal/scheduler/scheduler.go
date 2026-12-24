@@ -736,7 +736,8 @@ func (s *Scheduler) runSendAndPoll(ctx context.Context, task *model.Task) {
 	}
 
 	prompt := buildTaskPrompt(task, fileLinksText)
-	userMsgID, err := client.SendMessage(ctx, task.HarkConversationID, prompt, acc.HarkUserID, "harkpool-"+task.ID, harkAttachments)
+	idemKey := fmt.Sprintf("harkpool-%s-r%d", task.ID, task.RetryCount)
+	userMsgID, err := client.SendMessage(ctx, task.HarkConversationID, prompt, acc.HarkUserID, idemKey, harkAttachments)
 	if err != nil {
 		if hark.IsAuthError(err) {
 			s.pool.HandleAccountExpired(ctx, acc.ID, acc.Alias, "Session expired during task dispatch")
