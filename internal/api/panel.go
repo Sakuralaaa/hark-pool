@@ -92,6 +92,7 @@ func (h *PanelHandler) Register(mux *http.ServeMux) {
 	mux.Handle("GET /panel/api/browser-login/status", h.requireAdmin(h.handleBrowserLoginStatus))
 	mux.Handle("POST /panel/api/browser-login/start", h.requireAdmin(h.handleBrowserLoginStart))
 	mux.Handle("POST /panel/api/browser-login/stop", h.requireAdmin(h.handleBrowserLoginStop))
+	mux.Handle("POST /panel/api/browser-login/type", h.requireAdmin(h.handleBrowserLoginType))
 	mux.Handle("GET /panel/browser-vnc/", h.requireAdmin(h.handleBrowserVNCProxy))
 
 	// Settings & Password
@@ -724,6 +725,26 @@ func (h *PanelHandler) handleBrowserLoginStart(w http.ResponseWriter, r *http.Re
 func (h *PanelHandler) handleBrowserLoginStop(w http.ResponseWriter, r *http.Request) {
 	if h.browser != nil {
 		h.browser.Stop()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (h *PanelHandler) handleBrowserLoginType(w http.ResponseWriter, r *http.Request) {
+	if h.browser == nil {
+		writeError(w, http.StatusServiceUnavailable, "browser login not enabled")
+		return
+	}
+	var body struct {
+		Text  string `json:"text"`
+		Enter bool   `json:"enter"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := h.browser.InsertText(r.Context(), body.Text, body.Enter); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

@@ -111,6 +111,44 @@
       }
     }
 
+    async function sendTextToRemote(text) {
+      if (!text) return;
+      try {
+        await fetch("/panel/api/browser-login/type", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+        });
+      } catch {}
+    }
+
+    // Intercept Ctrl+V / Cmd+V in capture phase so clipboard text is injected straight into focused Chromium input
+    window.addEventListener("keydown", async (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "v") {
+        if (navigator.clipboard && navigator.clipboard.readText) {
+          try {
+            const text = await navigator.clipboard.readText();
+            if (text) {
+              e.preventDefault();
+              e.stopImmediatePropagation();
+              await sendTextToRemote(text);
+              return;
+            }
+          } catch {}
+        }
+      }
+    }, true);
+
+    window.addEventListener("paste", async (e) => {
+      const text = e.clipboardData?.getData("text/plain");
+      if (text) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        await sendTextToRemote(text);
+      }
+    }, true);
+
     connect();
   </script>
 </body>

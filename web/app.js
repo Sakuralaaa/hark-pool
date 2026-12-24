@@ -782,10 +782,11 @@
           bs.active ? `
             <div class="vnc-shell">
               <div class="vnc-bar">
-                <div class="flex-gap">
-                  <span class="dot warn"></span>
-                  <span>等待登录完成，成功后自动捕获 Cookie 并关闭窗口</span>
-                </div>
+                <form id="vnc-paste-form" class="flex-gap" style="flex:1;min-width:220px;">
+                  <input type="text" id="vnc-paste-input" placeholder="先点画面输入框，再把邮箱/密码/验证码贴这里填入" style="height:28px;font-size:12.5px;flex:1;max-width:360px;" />
+                  <button type="submit" class="btn btn-sm">填入</button>
+                  <button type="button" class="btn btn-sm" id="btn-vnc-clip">读取剪贴板填入</button>
+                </form>
                 <button class="btn btn-danger btn-sm" id="btn-stop-browser">关闭窗口</button>
               </div>
               <iframe class="vnc-frame" src="${esc(bs.vnc_url)}" allow="clipboard-read; clipboard-write"></iframe>
@@ -1087,11 +1088,36 @@
         </div>
         <div class="vnc-shell">
           <div class="vnc-bar">
-            <div class="flex-gap"><span class="dot warn"></span><span>完成登录后自动刷新该账号 Cookie</span></div>
+            <form id="modal-vnc-paste-form" class="flex-gap" style="flex:1;min-width:220px;">
+              <input type="text" id="modal-vnc-paste-input" placeholder="先点画面输入框，再把邮箱/密码/验证码贴这里填入" style="height:28px;font-size:12.5px;flex:1;max-width:360px;" />
+              <button type="submit" class="btn btn-sm">填入</button>
+              <button type="button" class="btn btn-sm" id="modal-vnc-clip">读取剪贴板填入</button>
+            </form>
           </div>
           <iframe class="vnc-frame" src="${esc(st.vnc_url)}" allow="clipboard-read; clipboard-write"></iframe>
         </div>
       `, () => {
+        const bindModalPaste = () => {
+          $("#modal-vnc-paste-form").onsubmit = async (e) => {
+            e.preventDefault();
+            const inp = $("#modal-vnc-paste-input");
+            if (!inp.value) return;
+            try {
+              await api("/panel/api/browser-login/type", { method: "POST", body: { text: inp.value } });
+              inp.value = "";
+              toast("已填入");
+            } catch (err) { toast(err.message, "err"); }
+          };
+          $("#modal-vnc-clip").onclick = async () => {
+            try {
+              const text = await navigator.clipboard.readText();
+              if (!text) { toast("剪贴板为空", "err"); return; }
+              await api("/panel/api/browser-login/type", { method: "POST", body: { text } });
+              toast("已填入");
+            } catch (err) { toast("请粘贴到左侧输入框点击填入", "err"); }
+          };
+        };
+        bindModalPaste();
         $("#modal-vnc-close").onclick = async () => {
           stopBrowserPoll();
           await api("/panel/api/browser-login/stop", { method: "POST" }).catch(() => {});
@@ -1563,6 +1589,28 @@
           render();
           startBrowserPoll();
         } catch (err) { toast(err.message, "err"); btn.disabled = false; btn.textContent = "打开 Hark 登录窗口"; }
+      };
+    }
+    if ($("#vnc-paste-form")) {
+      $("#vnc-paste-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const inp = $("#vnc-paste-input");
+        if (!inp.value) return;
+        try {
+          await api("/panel/api/browser-login/type", { method: "POST", body: { text: inp.value } });
+          inp.value = "";
+          toast("已填入");
+        } catch (err) { toast(err.message, "err"); }
+      };
+    }
+    if ($("#btn-vnc-clip")) {
+      $("#btn-vnc-clip").onclick = async () => {
+        try {
+          const text = await navigator.clipboard.readText();
+          if (!text) { toast("剪贴板为空", "err"); return; }
+          await api("/panel/api/browser-login/type", { method: "POST", body: { text } });
+          toast("已填入");
+        } catch (err) { toast("请粘贴到左侧输入框点击填入", "err"); }
       };
     }
     if ($("#btn-stop-browser")) {

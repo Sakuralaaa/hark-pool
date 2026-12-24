@@ -425,6 +425,98 @@ func fetchCDPCookies(ctx context.Context, harkHost string) (map[string]string, e
 	return out, nil
 }
 
+// InsertText injects text directly into the currently focused input element of the active Chromium page via CDP.
+// Works reliably across React/OAuth inputs, Unicode/Chinese, macOS Cmd+V, Windows Ctrl+V, and mobile browsers.
+func (m *Manager) InsertText(ctx context.Context, text string, pressEnter bool) error {
+	if !m.Status().Active {
+		return errors.New("no active browser login session")
+	}
+	if text == "" && !pressEnter {
+		return nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+
+	req, _ := http.NewRequestWithContext(cctx, http.MethodGet, "http://127.0.0.1:"+cdpPort+"/json/list", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("connect browser debugger: %w", err)
+	}
+	defer resp.Body.Close()
+
+	var targets []cdpTarget
+	if err := json.NewDecoder(resp.Body).Decode(&targets); err != nil {
+		return err
+	}
+	// Chromium lists the most recently focused page first.
+	var wsURL string
+	for _, t := range targets {
+		if t.Type == "page" && t.WebSocketDebuggerURL != "" && !strings.HasPrefix(t.URL, "devtools://") {
+			wsURL = t.WebSocketDebuggerURL
+			break
+		}
+	}
+	if wsURL == "" {
+		return errors.New("no active browser page found")
+	}
+
+	conn, _, err := websocket.DefaultDialer.DialContext(cctx, wsURL, nil)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	dl := time.Now().Add(3 * time.Second)
+	_ = conn.SetReadDeadline(dl)
+	_ = conn.SetWriteDeadline(dl)
+
+	sendCDP := func(id int, method string, params map[string]any) error {
+		if err := conn.WriteJSON(map[string]any{"id": id, "method": method, "params": params}); err != nil {
+			return err
+		}
+		for i := 0; i < 8; i++ {
+			var ack struct {
+				ID    int `json:"id"`
+				Error *struct {
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if err := conn.ReadJSON(&ack); err != nil {
+				return err
+			}
+			if ack.ID == id {
+				if ack.Error != nil {
+					return errors.New(ack.Error.Message)
+				}
+				return nil
+			}
+		}
+		return nil
+	}
+
+	if text != "" {
+		if err := sendCDP(1, "Input.insertText", map[string]any{"text": text}); err != nil {
+			return err
+		}
+	}
+	if pressEnter {
+		_ = sendCDP(2, "Input.dispatchKeyEvent", map[string]any{
+			"type":                  "keyDown",
+			"key":                   "Enter",
+			"code":                  "Enter",
+			"windowsVirtualKeyCode": 13,
+			"nativeVirtualKeyCode":  13,
+		})
+		_ = sendCDP(3, "Input.dispatchKeyEvent", map[string]any{
+			"type":                  "keyUp",
+			"key":                   "Enter",
+			"code":                  "Enter",
+			"windowsVirtualKeyCode": 13,
+			"nativeVirtualKeyCode":  13,
+		})
+	}
+	return nil
+}
+
 // ServeVNC reverse-proxies both static noVNC files and the websockify WebSocket to 127.0.0.1:6080.
 func (m *Manager) ServeVNC(w http.ResponseWriter, r *http.Request) {
 	if !m.Status().Active {
