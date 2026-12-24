@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"hark-pool/internal/auth"
+	"hark-pool/internal/browserlogin"
 	"hark-pool/internal/db"
 	"hark-pool/internal/model"
 	"hark-pool/internal/scheduler"
@@ -20,6 +21,7 @@ type PanelHandler struct {
 	projects  *service.ProjectService
 	files     *service.FileService
 	scheduler *scheduler.Scheduler
+	browser   *browserlogin.Manager
 }
 
 func NewPanelHandler(
@@ -29,6 +31,7 @@ func NewPanelHandler(
 	projects *service.ProjectService,
 	files *service.FileService,
 	sched *scheduler.Scheduler,
+	browser *browserlogin.Manager,
 ) *PanelHandler {
 	return &PanelHandler{
 		store:     store,
@@ -37,6 +40,7 @@ func NewPanelHandler(
 		projects:  projects,
 		files:     files,
 		scheduler: sched,
+		browser:   browser,
 	}
 }
 
@@ -83,6 +87,12 @@ func (h *PanelHandler) Register(mux *http.ServeMux) {
 	mux.Handle("GET /panel/api/keys", h.requireAdmin(h.handleListKeys))
 	mux.Handle("POST /panel/api/keys", h.requireAdmin(h.handleCreateKey))
 	mux.Handle("POST /panel/api/keys/{id}/revoke", h.requireAdmin(h.handleRevokeKey))
+
+	// Embedded browser auto-login (Chromium + noVNC + CDP cookie capture)
+	mux.Handle("GET /panel/api/browser-login/status", h.requireAdmin(h.handleBrowserLoginStatus))
+	mux.Handle("POST /panel/api/browser-login/start", h.requireAdmin(h.handleBrowserLoginStart))
+	mux.Handle("POST /panel/api/browser-login/stop", h.requireAdmin(h.handleBrowserLoginStop))
+	mux.Handle("GET /panel/browser-vnc/", h.requireAdmin(h.handleBrowserVNCProxy))
 
 	// Settings & Password
 	mux.Handle("GET /panel/api/settings", h.requireAdmin(h.handleGetSettings))
@@ -312,10 +322,11 @@ func (h *PanelHandler) handleUpdateAccount(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var body struct {
-		Alias     *string  `json:"alias"`
-		Role      *string  `json:"role"`
-		Specialty []string `json:"specialty"`
-		Enabled   *bool    `json:"enabled"`
+		Alias       *string  `json:"alias"`
+		Role        *string  `json:"role"`
+		Specialty   []string `json:"specialty"`
+		Description *string  `json:"description"`
+		Enabled     *bool    `json:"enabled"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -333,11 +344,15 @@ func (h *PanelHandler) handleUpdateAccount(w http.ResponseWriter, r *http.Reques
 	if body.Specialty != nil {
 		spec = body.Specialty
 	}
+	desc := existing.Description
+	if body.Description != nil {
+		desc = *body.Description
+	}
 	enabled := existing.Enabled
 	if body.Enabled != nil {
 		enabled = *body.Enabled
 	}
-	if err := h.store.UpdateAccountMeta(r.Context(), existing.ID, alias, role, spec, enabled); err != nil {
+	if err := h.store.UpdateAccountMeta(r.Context(), existing.ID, alias, role, spec, desc, enabled); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -647,15 +662,25 @@ func (h *PanelHandler) handleListKeys(w http.ResponseWriter, r *http.Request) {
 
 func (h *PanelHandler) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name           string `json:"name"`
-		Scope          string `json:"scope"`
-		BoundAccountID string `json:"bound_account_id"`
+		Name           string   `json:"name"`
+		Scope          string   `json:"scope"`
+		Permissions    []string `json:"permissions"`
+		BoundAccountID string   `json:"bound_account_id"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	rec, plaintext, err := h.authMgr.GenerateAPIKey(r.Context(), body.Name, body.Scope, body.BoundAccountID)
+	var (
+		rec       model.APIKey
+		plaintext string
+		err       error
+	)
+	if len(body.Permissions) > 0 {
+		rec, plaintext, err = h.authMgr.GenerateAPIKeyWithPermissions(r.Context(), body.Name, body.Permissions, body.Scope, body.BoundAccountID)
+	} else {
+		rec, plaintext, err = h.authMgr.GenerateAPIKey(r.Context(), body.Name, body.Scope, body.BoundAccountID)
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -664,6 +689,51 @@ func (h *PanelHandler) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 		"key":       rec,
 		"plaintext": plaintext, // Shown ONCE upon creation
 	})
+}
+
+// =========================================================================
+// Embedded Browser Auto-Login (Scheme A)
+// =========================================================================
+
+func (h *PanelHandler) handleBrowserLoginStatus(w http.ResponseWriter, r *http.Request) {
+	if h.browser == nil {
+		writeJSON(w, http.StatusOK, browserlogin.SessionStatus{Available: false, Status: "idle"})
+		return
+	}
+	writeJSON(w, http.StatusOK, h.browser.Status())
+}
+
+func (h *PanelHandler) handleBrowserLoginStart(w http.ResponseWriter, r *http.Request) {
+	if h.browser == nil {
+		writeError(w, http.StatusServiceUnavailable, "browser login not enabled")
+		return
+	}
+	var body struct {
+		AccountID string `json:"account_id"`
+		Alias     string `json:"alias"`
+	}
+	_ = decodeJSON(r, &body)
+	st, err := h.browser.Start(body.AccountID, body.Alias)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (h *PanelHandler) handleBrowserLoginStop(w http.ResponseWriter, r *http.Request) {
+	if h.browser != nil {
+		h.browser.Stop()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (h *PanelHandler) handleBrowserVNCProxy(w http.ResponseWriter, r *http.Request) {
+	if h.browser == nil {
+		http.Error(w, "browser login not enabled", http.StatusServiceUnavailable)
+		return
+	}
+	h.browser.ServeVNC(w, r)
 }
 
 func (h *PanelHandler) handleRevokeKey(w http.ResponseWriter, r *http.Request) {

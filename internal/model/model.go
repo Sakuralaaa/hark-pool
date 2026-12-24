@@ -27,7 +27,35 @@ const (
 	ScopeCommander    = "commander"
 	ScopeLocal        = "local"
 	ScopeWorkerSubmit = "worker_submit"
+
+	// Granular composable API permissions
+	PermPoolRead       = "pool:read"
+	PermTasksDispatch  = "tasks:dispatch"
+	PermProjectsCreate = "projects:create"
+	PermFilesUpload    = "files:upload"
+	PermTasksSubmit    = "tasks:submit"
 )
+
+var AllPermissions = []string{
+	PermPoolRead,
+	PermTasksDispatch,
+	PermProjectsCreate,
+	PermFilesUpload,
+	PermTasksSubmit,
+}
+
+func LegacyScopeToPermissions(scope string) []string {
+	switch scope {
+	case ScopeCommander:
+		return []string{PermPoolRead, PermTasksDispatch, PermProjectsCreate}
+	case ScopeLocal:
+		return []string{PermPoolRead, PermTasksDispatch, PermProjectsCreate, PermFilesUpload}
+	case ScopeWorkerSubmit:
+		return []string{PermTasksSubmit}
+	default:
+		return nil
+	}
+}
 
 type RuntimeSettings struct {
 	Initialized                  bool   `json:"initialized"`
@@ -72,6 +100,7 @@ type Account struct {
 	Alias               string   `json:"alias"`
 	Role                string   `json:"role"`
 	Specialty           []string `json:"specialty"`
+	Description         string   `json:"description"`
 	Email               string   `json:"email"`
 	HarkUserID          string   `json:"hark_user_id"`
 	MainConversationID  string   `json:"main_conversation_id"`
@@ -199,15 +228,32 @@ type FileRecord struct {
 }
 
 type APIKey struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	Prefix         string `json:"prefix"`
-	KeyHash        string `json:"-"`
-	Scope          string `json:"scope"`
-	BoundAccountID string `json:"bound_account_id,omitempty"`
-	Revoked        bool   `json:"revoked"`
-	LastUsedAt     *int64 `json:"last_used_at"`
-	CreatedAt      int64  `json:"created_at"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Prefix         string   `json:"prefix"`
+	KeyHash        string   `json:"-"`
+	Scope          string   `json:"scope"`
+	Permissions    []string `json:"permissions"`
+	BoundAccountID string   `json:"bound_account_id,omitempty"`
+	Revoked        bool     `json:"revoked"`
+	LastUsedAt     *int64   `json:"last_used_at"`
+	CreatedAt      int64    `json:"created_at"`
+}
+
+func (k APIKey) EffectivePermissions() []string {
+	if len(k.Permissions) > 0 {
+		return k.Permissions
+	}
+	return LegacyScopeToPermissions(k.Scope)
+}
+
+func (k APIKey) HasPermission(perm string) bool {
+	for _, p := range k.EffectivePermissions() {
+		if p == perm {
+			return true
+		}
+	}
+	return false
 }
 
 func NowUnix() int64 {

@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -28,9 +30,9 @@ type Server struct {
 	scheduler *scheduler.Scheduler
 	logger    *slog.Logger
 
-	commanderMCP *mcp.Server
-	workerMCP    *mcp.Server
-	httpHandler  http.Handler
+	srvMu       sync.RWMutex
+	srvCache    map[string]*mcp.Server
+	httpHandler http.Handler
 }
 
 func New(
@@ -53,24 +55,15 @@ func New(
 		files:     files,
 		scheduler: sched,
 		logger:    logger,
+		srvCache:  make(map[string]*mcp.Server),
 	}
-
-	s.commanderMCP = s.buildCommanderServer()
-	s.workerMCP = s.buildWorkerServer()
 
 	streamable := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		k := auth.APIKeyFromContext(r.Context())
 		if k == nil {
 			return nil
 		}
-		switch k.Scope {
-		case model.ScopeCommander, model.ScopeLocal:
-			return s.commanderMCP
-		case model.ScopeWorkerSubmit:
-			return s.workerMCP
-		default:
-			return nil
-		}
+		return s.serverForKey(k)
 	}, &mcp.StreamableHTTPOptions{
 		Stateless:                  true,
 		DisableLocalhostProtection: true,
@@ -105,9 +98,41 @@ func (s *Server) bearerAuthMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// =========================================================================
-// Compact JSON helper
-// =========================================================================
+func (s *Server) serverForKey(k *model.APIKey) *mcp.Server {
+	perms := append([]string{}, k.EffectivePermissions()...)
+	sort.Strings(perms)
+	cacheKey := strings.Join(perms, ",")
+
+	s.srvMu.RLock()
+	if cached, ok := s.srvCache[cacheKey]; ok {
+		s.srvMu.RUnlock()
+		return cached
+	}
+	s.srvMu.RUnlock()
+
+	srv := mcp.NewServer(&mcp.Implementation{
+		Name:    "hark-pool",
+		Version: "1.1.0",
+	}, nil)
+
+	if k.HasPermission(model.PermPoolRead) {
+		s.addPoolReadTools(srv)
+	}
+	if k.HasPermission(model.PermTasksDispatch) {
+		s.addTaskDispatchTools(srv)
+	}
+	if k.HasPermission(model.PermProjectsCreate) {
+		s.addProjectCreateTools(srv)
+	}
+	if k.HasPermission(model.PermTasksSubmit) {
+		s.addSubmitResultTool(srv)
+	}
+
+	s.srvMu.Lock()
+	s.srvCache[cacheKey] = srv
+	s.srvMu.Unlock()
+	return srv
+}
 
 func jsonResult(v any) (*mcp.CallToolResult, any, error) {
 	raw, err := json.Marshal(v)
@@ -121,21 +146,11 @@ func jsonResult(v any) (*mcp.CallToolResult, any, error) {
 	}, v, nil
 }
 
-// =========================================================================
-// Commander / Local MCP Server Tools
-// =========================================================================
-
-func (s *Server) buildCommanderServer() *mcp.Server {
-	srv := mcp.NewServer(&mcp.Implementation{
-		Name:    "hark-pool",
-		Version: "1.0.0",
-	}, nil)
-
-	// 1. pool_status
+func (s *Server) addPoolReadTools(srv *mcp.Server) {
 	type poolStatusIn struct{}
 	mcp.AddTool(srv, &mcp.Tool{
-		Name: "pool_status",
-		Description: "Check the health, remaining daily/monthly quota, project count, and busy/idle status of all Hark accounts in the pool. Call this first to verify connectivity or inspect available workers before dispatching work.",
+		Name:        "pool_status",
+		Description: "Inspect all Hark accounts in the pool: alias, custom specialty tags, purpose description (for choosing the right account), health status, daily/monthly remaining quota, project count, and busy state.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ poolStatusIn) (*mcp.CallToolResult, any, error) {
 		accounts, err := s.store.ListAccounts(ctx)
 		if err != nil {
@@ -145,26 +160,26 @@ func (s *Server) buildCommanderServer() *mcp.Server {
 		cfg, _ := s.store.GetRuntimeSettings(ctx)
 
 		type accSummary struct {
-			ID            string   `json:"id"`
-			Alias         string   `json:"alias"`
-			Role          string   `json:"role"`
-			Specialty     []string `json:"specialty"`
-			Status        string   `json:"status"`
-			Enabled       bool     `json:"enabled"`
-			Plan          string   `json:"plan"`
-			DailyLeftPct  int      `json:"daily_left_pct"`
-			MonthlyLeftPct int     `json:"monthly_left_pct"`
-			ProjectCount  int      `json:"project_count"`
-			ActiveTasks   int      `json:"active_tasks"`
-			Busy          bool     `json:"busy"`
+			ID             string   `json:"id"`
+			Alias          string   `json:"alias"`
+			Specialty      []string `json:"specialty"`
+			Description    string   `json:"description,omitempty"`
+			Status         string   `json:"status"`
+			Enabled        bool     `json:"enabled"`
+			Plan           string   `json:"plan"`
+			DailyLeftPct   int      `json:"daily_left_pct"`
+			MonthlyLeftPct int      `json:"monthly_left_pct"`
+			ProjectCount   int      `json:"project_count"`
+			ActiveTasks    int      `json:"active_tasks"`
+			Busy           bool     `json:"busy"`
 		}
 		items := make([]accSummary, 0, len(accounts))
 		for _, a := range accounts {
 			items = append(items, accSummary{
 				ID:             a.ID,
 				Alias:          a.Alias,
-				Role:           a.Role,
 				Specialty:      a.Specialty,
+				Description:    a.Description,
 				Status:         a.Status,
 				Enabled:        a.Enabled,
 				Plan:           a.PlanName,
@@ -185,14 +200,13 @@ func (s *Server) buildCommanderServer() *mcp.Server {
 		})
 	})
 
-	// 2. list_projects
 	type listProjectsIn struct {
-		Account         string `json:"account,omitempty" jsonschema:"Optional account alias or ID (e.g. 'qq', 'github', 'gmail'). Omit to list projects across all accounts."`
+		Account         string `json:"account,omitempty" jsonschema:"Optional account alias or ID. Omit to list projects across all accounts."`
 		IncludeArchived bool   `json:"include_archived,omitempty" jsonschema:"Include archived projects (default false)."`
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_projects",
-		Description: "List Hark Projects (isolated worker workspaces) with their id, title, account, role_tags, busy state, and task count.",
+		Description: "List Hark Projects (isolated workspaces) with their id, title, account, role_tags, busy state, and task count.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in listProjectsIn) (*mcp.CallToolResult, any, error) {
 		var accID string
 		if strings.TrimSpace(in.Account) != "" {
@@ -207,14 +221,14 @@ func (s *Server) buildCommanderServer() *mcp.Server {
 			return nil, nil, err
 		}
 		type projItem struct {
-			ID           string   `json:"id"`
-			Account      string   `json:"account"`
-			Title        string   `json:"title"`
-			RoleTags     []string `json:"role_tags"`
-			Archived     bool     `json:"archived"`
-			Busy         bool     `json:"busy"`
-			BusyTaskID   string   `json:"busy_task_id,omitempty"`
-			TaskCount    int      `json:"task_count"`
+			ID         string   `json:"id"`
+			Account    string   `json:"account"`
+			Title      string   `json:"title"`
+			RoleTags   []string `json:"role_tags"`
+			Archived   bool     `json:"archived"`
+			Busy       bool     `json:"busy"`
+			BusyTaskID string   `json:"busy_task_id,omitempty"`
+			TaskCount  int      `json:"task_count"`
 		}
 		out := make([]projItem, 0, len(projects))
 		for _, p := range projects {
@@ -234,23 +248,24 @@ func (s *Server) buildCommanderServer() *mcp.Server {
 			"projects": out,
 		})
 	})
+}
 
-	// 3. dispatch_task
+func (s *Server) addTaskDispatchTools(srv *mcp.Server) {
 	type dispatchTaskIn struct {
 		Title          string `json:"title" jsonschema:"Short descriptive task title."`
-		Brief          string `json:"brief" jsonschema:"Complete task instructions, context, and expected deliverable for the worker Hark agent."`
-		Account        string `json:"account,omitempty" jsonschema:"Optional target account alias or ID (e.g. 'qq' or 'github'). Leave empty for automatic routing."`
+		Brief          string `json:"brief" jsonschema:"Complete task instructions, context, and expected deliverable."`
+		Account        string `json:"account,omitempty" jsonschema:"Optional target account alias or ID. Leave empty for automatic routing."`
 		Project        string `json:"project,omitempty" jsonschema:"Optional target project ID or exact title. Leave empty to auto-pick an idle project."`
-		Role           string `json:"role,omitempty" jsonschema:"Optional role tag for auto-routing (e.g. 'research', 'writing', 'code', 'image')."`
+		Role           string `json:"role,omitempty" jsonschema:"Optional specialty/role tag for auto-routing (matches project role_tags or account specialty)."`
 		Priority       int    `json:"priority,omitempty" jsonschema:"Optional integer priority (higher runs first, default 0)."`
 		IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"Optional unique key to prevent duplicate dispatch on retries."`
 	}
 	mcp.AddTool(srv, &mcp.Tool{
-		Name: "dispatch_task",
-		Description: "Dispatch an asynchronous task to a worker Hark account/project. Returns task_id and assignment immediately. Follow up with wait_task(task_id) to collect the final result.",
+		Name:        "dispatch_task",
+		Description: "Dispatch an asynchronous task to a Hark account/project. Returns task_id and assignment immediately. Follow up with wait_task(task_id) to collect the final result.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in dispatchTaskIn) (*mcp.CallToolResult, any, error) {
 		source := model.TaskSourceCommanderMCP
-		if k := auth.APIKeyFromContext(ctx); k != nil && k.Scope == model.ScopeLocal {
+		if k := auth.APIKeyFromContext(ctx); k != nil && k.HasPermission(model.PermFilesUpload) {
 			source = model.TaskSourceLocalAPI
 		}
 		task, deduped, err := s.scheduler.EnqueueTask(ctx, scheduler.DispatchRequest{
@@ -276,13 +291,12 @@ func (s *Server) buildCommanderServer() *mcp.Server {
 		})
 	})
 
-	// 4. wait_task
 	type waitTaskIn struct {
 		TaskID   string `json:"task_id" jsonschema:"The task_id returned by dispatch_task."`
-		TimeoutS int    `json:"timeout_s,omitempty" jsonschema:"Seconds to long-poll before returning current state (default 60, max 120). If still running when returned, call wait_task again on the same task_id rather than re-dispatching."`
+		TimeoutS int    `json:"timeout_s,omitempty" jsonschema:"Seconds to long-poll before returning current state (default 60, max 120)."`
 	}
 	mcp.AddTool(srv, &mcp.Tool{
-		Name: "wait_task",
+		Name:        "wait_task",
 		Description: "Long-poll on the server until task_id reaches done, awaiting_clarification, failed, or cancelled (up to 120s per call). Returns result text, summary, clarification question, and signed file download URLs.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in waitTaskIn) (*mcp.CallToolResult, any, error) {
 		if strings.TrimSpace(in.TaskID) == "" {
@@ -295,7 +309,6 @@ func (s *Server) buildCommanderServer() *mcp.Server {
 		return jsonResult(s.compactTaskPayload(ctx, task))
 	})
 
-	// 5. get_task
 	type getTaskIn struct {
 		TaskID string `json:"task_id" jsonschema:"The task_id to inspect."`
 	}
@@ -310,14 +323,13 @@ func (s *Server) buildCommanderServer() *mcp.Server {
 		return jsonResult(s.compactTaskPayload(ctx, task))
 	})
 
-	// 6. reply_task
 	type replyTaskIn struct {
 		TaskID  string `json:"task_id" jsonschema:"The task_id currently in awaiting_clarification state."`
 		Message string `json:"message" jsonschema:"Answer or additional instructions to continue the task in the same Hark project session."`
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "reply_task",
-		Description: "Send a clarification reply to a worker task in awaiting_clarification state and resume polling in the same Hark project conversation.",
+		Description: "Send a clarification reply to a task in awaiting_clarification state and resume polling in the same Hark project conversation.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in replyTaskIn) (*mcp.CallToolResult, any, error) {
 		task, err := s.scheduler.ReplyTask(ctx, in.TaskID, in.Message)
 		if err != nil {
@@ -326,11 +338,10 @@ func (s *Server) buildCommanderServer() *mcp.Server {
 		return jsonResult(map[string]any{
 			"task_id": task.ID,
 			"status":  task.Status,
-			"message": "Reply sent and worker resumed.",
+			"message": "Reply sent and task resumed.",
 		})
 	})
 
-	// 7. cancel_task
 	type cancelTaskIn struct {
 		TaskID string `json:"task_id" jsonschema:"The task_id to cancel."`
 	}
@@ -347,12 +358,13 @@ func (s *Server) buildCommanderServer() *mcp.Server {
 			"status":  task.Status,
 		})
 	})
+}
 
-	// 8. create_project
+func (s *Server) addProjectCreateTools(srv *mcp.Server) {
 	type createProjectIn struct {
-		Account  string   `json:"account" jsonschema:"Target account alias or ID (e.g. 'qq' or 'github')."`
+		Account  string   `json:"account" jsonschema:"Target account alias or ID."`
 		Name     string   `json:"name" jsonschema:"Desired project name (a short random suffix is appended automatically to identify it)."`
-		RoleTags []string `json:"role_tags,omitempty" jsonschema:"Optional routing role tags such as ['research', 'writing'] or ['code', 'image']."`
+		RoleTags []string `json:"role_tags,omitempty" jsonschema:"Optional routing tags."`
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "create_project",
@@ -370,20 +382,9 @@ func (s *Server) buildCommanderServer() *mcp.Server {
 			"role_tags":            prj.RoleTags,
 		})
 	})
-
-	return srv
 }
 
-// =========================================================================
-// Worker-Only MCP Server (worker_submit scope)
-// =========================================================================
-
-func (s *Server) buildWorkerServer() *mcp.Server {
-	srv := mcp.NewServer(&mcp.Implementation{
-		Name:    "hark-pool-worker",
-		Version: "1.0.0",
-	}, nil)
-
+func (s *Server) addSubmitResultTool(srv *mcp.Server) {
 	type submitResultIn struct {
 		TaskID  string                      `json:"task_id" jsonschema:"The task_id from the [Task ID: tsk_...] header in your task brief."`
 		Summary string                      `json:"summary" jsonschema:"Complete structured summary / final answer of the completed task."`
@@ -391,7 +392,7 @@ func (s *Server) buildWorkerServer() *mcp.Server {
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "submit_result",
-		Description: "Submit the structured final result for a task assigned to your Hark worker account. Marks the task done immediately.",
+		Description: "Submit the structured final result for a task assigned to your Hark account. Marks the task done immediately.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in submitResultIn) (*mcp.CallToolResult, any, error) {
 		key := auth.APIKeyFromContext(ctx)
 		task, err := s.scheduler.SubmitResult(ctx, key, in.TaskID, in.Summary, in.Files)
@@ -404,8 +405,6 @@ func (s *Server) buildWorkerServer() *mcp.Server {
 			"status":  task.Status,
 		})
 	})
-
-	return srv
 }
 
 func (s *Server) compactTaskPayload(ctx context.Context, task *model.Task) map[string]any {

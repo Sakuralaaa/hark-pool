@@ -12,6 +12,7 @@ import (
 
 	"hark-pool/internal/api"
 	"hark-pool/internal/auth"
+	"hark-pool/internal/browserlogin"
 	"hark-pool/internal/config"
 	"hark-pool/internal/crypto"
 	"hark-pool/internal/db"
@@ -48,6 +49,7 @@ func main() {
 	poolSvc := service.NewPoolService(store, keys, logger)
 	projSvc := service.NewProjectService(store, poolSvc, logger)
 	sched := scheduler.New(store, poolSvc, projSvc, fileSvc, logger)
+	browserMgr := browserlogin.NewManager(store, poolSvc, logger)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -56,7 +58,7 @@ func main() {
 
 	mcpSrv := mcpserver.New(store, authMgr, poolSvc, projSvc, fileSvc, sched, logger)
 	restHandler := api.NewRESTHandler(store, authMgr, poolSvc, projSvc, fileSvc, sched)
-	panelHandler := api.NewPanelHandler(store, authMgr, poolSvc, projSvc, fileSvc, sched)
+	panelHandler := api.NewPanelHandler(store, authMgr, poolSvc, projSvc, fileSvc, sched, browserMgr)
 	router := api.NewRouter(mcpSrv, restHandler, panelHandler, web.FS())
 
 	httpSrv := &http.Server{
@@ -86,6 +88,7 @@ func main() {
 
 	shutCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	browserMgr.Stop()
 	_ = httpSrv.Shutdown(shutCtx)
 	sched.Stop()
 	logger.Info("shutdown complete")

@@ -45,6 +45,9 @@ func Open(dbPath string) (*Store, error) {
 		_ = sqlDB.Close()
 		return nil, fmt.Errorf("apply schema: %w", err)
 	}
+	// Idempotent column migrations for existing databases
+	_, _ = sqlDB.Exec(`ALTER TABLE accounts ADD COLUMN description TEXT NOT NULL DEFAULT ''`)
+	_, _ = sqlDB.Exec(`ALTER TABLE api_keys ADD COLUMN permissions TEXT NOT NULL DEFAULT '[]'`)
 	return &Store{db: sqlDB}, nil
 }
 
@@ -238,26 +241,35 @@ func (s *Store) CreateAPIKey(ctx context.Context, k model.APIKey) error {
 	if k.BoundAccountID != "" {
 		bound = k.BoundAccountID
 	}
+	permsJSON, _ := json.Marshal(k.EffectivePermissions())
+	if k.Scope == "" {
+		k.Scope = "custom"
+	}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO api_keys(id, name, prefix, key_hash, scope, bound_account_id, revoked, last_used_at, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		k.ID, k.Name, k.Prefix, k.KeyHash, k.Scope, bound, boolToInt(k.Revoked), k.LastUsedAt, k.CreatedAt,
+		`INSERT INTO api_keys(id, name, prefix, key_hash, scope, permissions, bound_account_id, revoked, last_used_at, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		k.ID, k.Name, k.Prefix, k.KeyHash, k.Scope, string(permsJSON), bound, boolToInt(k.Revoked), k.LastUsedAt, k.CreatedAt,
 	)
 	return err
 }
 
 func (s *Store) GetAPIKeyByHash(ctx context.Context, keyHash string) (*model.APIKey, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, name, prefix, key_hash, scope, COALESCE(bound_account_id, ''), revoked, last_used_at, created_at
+		`SELECT id, name, prefix, key_hash, scope, permissions, COALESCE(bound_account_id, ''), revoked, last_used_at, created_at
 		 FROM api_keys WHERE key_hash = ?`, keyHash)
 	var k model.APIKey
+	var permsJSON string
 	var revoked int
 	var lastUsed sql.NullInt64
-	if err := row.Scan(&k.ID, &k.Name, &k.Prefix, &k.KeyHash, &k.Scope, &k.BoundAccountID, &revoked, &lastUsed, &k.CreatedAt); err != nil {
+	if err := row.Scan(&k.ID, &k.Name, &k.Prefix, &k.KeyHash, &k.Scope, &permsJSON, &k.BoundAccountID, &revoked, &lastUsed, &k.CreatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, err
+	}
+	_ = json.Unmarshal([]byte(permsJSON), &k.Permissions)
+	if len(k.Permissions) == 0 {
+		k.Permissions = model.LegacyScopeToPermissions(k.Scope)
 	}
 	k.Revoked = revoked != 0
 	if lastUsed.Valid {
@@ -274,7 +286,7 @@ func (s *Store) TouchAPIKeyUsed(ctx context.Context, id string) error {
 
 func (s *Store) ListAPIKeys(ctx context.Context) ([]model.APIKey, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, prefix, key_hash, scope, COALESCE(bound_account_id, ''), revoked, last_used_at, created_at
+		`SELECT id, name, prefix, key_hash, scope, permissions, COALESCE(bound_account_id, ''), revoked, last_used_at, created_at
 		 FROM api_keys ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
@@ -283,10 +295,15 @@ func (s *Store) ListAPIKeys(ctx context.Context) ([]model.APIKey, error) {
 	out := []model.APIKey{}
 	for rows.Next() {
 		var k model.APIKey
+		var permsJSON string
 		var revoked int
 		var lastUsed sql.NullInt64
-		if err := rows.Scan(&k.ID, &k.Name, &k.Prefix, &k.KeyHash, &k.Scope, &k.BoundAccountID, &revoked, &lastUsed, &k.CreatedAt); err != nil {
+		if err := rows.Scan(&k.ID, &k.Name, &k.Prefix, &k.KeyHash, &k.Scope, &permsJSON, &k.BoundAccountID, &revoked, &lastUsed, &k.CreatedAt); err != nil {
 			return nil, err
+		}
+		_ = json.Unmarshal([]byte(permsJSON), &k.Permissions)
+		if len(k.Permissions) == 0 {
+			k.Permissions = model.LegacyScopeToPermissions(k.Scope)
 		}
 		k.Revoked = revoked != 0
 		if lastUsed.Valid {
@@ -324,13 +341,13 @@ func (s *Store) CreateAccount(ctx context.Context, a model.Account, ciphertext, 
 	}
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO accounts(
-			id, alias, role, specialty, email, hark_user_id, main_conversation_id,
+			id, alias, role, specialty, description, email, hark_user_id, main_conversation_id,
 			cookie_ciphertext, cookie_nonce, status, status_message, enabled,
 			plan_name, daily_used, daily_limit, daily_remaining_pct, daily_resets_at,
 			monthly_used, monthly_limit, monthly_remaining_pct, monthly_resets_at,
 			last_keepalive_at, last_sync_at, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.ID, a.Alias, a.Role, string(specJSON), a.Email, a.HarkUserID, a.MainConversationID,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.ID, a.Alias, a.Role, string(specJSON), a.Description, a.Email, a.HarkUserID, a.MainConversationID,
 		ciphertext, nonce, a.Status, a.StatusMessage, boolToInt(a.Enabled),
 		a.PlanName, a.DailyUsed, a.DailyLimit, a.DailyRemainingPct, a.DailyResetsAt,
 		a.MonthlyUsed, a.MonthlyLimit, a.MonthlyRemainingPct, a.MonthlyResetsAt,
@@ -353,11 +370,11 @@ func (s *Store) UpdateAccountCookies(ctx context.Context, id string, ciphertext,
 	return nil
 }
 
-func (s *Store) UpdateAccountMeta(ctx context.Context, id, alias, role string, specialty []string, enabled bool) error {
+func (s *Store) UpdateAccountMeta(ctx context.Context, id, alias, role string, specialty []string, description string, enabled bool) error {
 	specJSON, _ := json.Marshal(normalizeTags(specialty))
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE accounts SET alias = ?, role = ?, specialty = ?, enabled = ?, updated_at = ? WHERE id = ?`,
-		alias, role, string(specJSON), boolToInt(enabled), model.NowUnix(), id,
+		`UPDATE accounts SET alias = ?, role = ?, specialty = ?, description = ?, enabled = ?, updated_at = ? WHERE id = ?`,
+		alias, role, string(specJSON), strings.TrimSpace(description), boolToInt(enabled), model.NowUnix(), id,
 	)
 	if err != nil {
 		return err
@@ -445,7 +462,7 @@ func scanAccount(scanner interface{ Scan(...any) error }) (*model.Account, error
 	var enabled int
 	var lastKeep, lastSync sql.NullInt64
 	if err := scanner.Scan(
-		&a.ID, &a.Alias, &a.Role, &specJSON, &a.Email, &a.HarkUserID, &a.MainConversationID,
+		&a.ID, &a.Alias, &a.Role, &specJSON, &a.Description, &a.Email, &a.HarkUserID, &a.MainConversationID,
 		&a.Status, &a.StatusMessage, &enabled,
 		&a.PlanName,
 		&a.DailyUsed, &a.DailyLimit, &a.DailyRemainingPct, &a.DailyResetsAt,
@@ -474,7 +491,7 @@ func scanAccount(scanner interface{ Scan(...any) error }) (*model.Account, error
 
 const accountSelectSQL = `
 SELECT
-	a.id, a.alias, a.role, a.specialty, a.email, a.hark_user_id, a.main_conversation_id,
+	a.id, a.alias, a.role, a.specialty, a.description, a.email, a.hark_user_id, a.main_conversation_id,
 	a.status, a.status_message, a.enabled,
 	a.plan_name,
 	a.daily_used, a.daily_limit, a.daily_remaining_pct, a.daily_resets_at,

@@ -214,20 +214,36 @@ func ClearAdminCookie(w http.ResponseWriter, r *http.Request) {
 // =========================================================================
 
 func (m *Manager) GenerateAPIKey(ctx context.Context, name, scope, boundAccountID string) (model.APIKey, string, error) {
+	perms := model.LegacyScopeToPermissions(scope)
+	if len(perms) == 0 {
+		return model.APIKey{}, "", fmt.Errorf("invalid scope: %s", scope)
+	}
+	return m.GenerateAPIKeyWithPermissions(ctx, name, perms, scope, boundAccountID)
+}
+
+func (m *Manager) GenerateAPIKeyWithPermissions(ctx context.Context, name string, permissions []string, scope, boundAccountID string) (model.APIKey, string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return model.APIKey{}, "", errors.New("key name is required")
 	}
-	var scopePrefix string
-	switch scope {
-	case model.ScopeCommander:
-		scopePrefix = "hk_cmd_"
-	case model.ScopeLocal:
-		scopePrefix = "hk_loc_"
-	case model.ScopeWorkerSubmit:
-		scopePrefix = "hk_wrk_"
-	default:
-		return model.APIKey{}, "", fmt.Errorf("invalid scope: %s", scope)
+	allowed := map[string]bool{}
+	for _, p := range model.AllPermissions {
+		allowed[p] = true
+	}
+	seen := map[string]bool{}
+	cleanPerms := make([]string, 0, len(permissions))
+	for _, p := range permissions {
+		p = strings.TrimSpace(p)
+		if allowed[p] && !seen[p] {
+			seen[p] = true
+			cleanPerms = append(cleanPerms, p)
+		}
+	}
+	if len(cleanPerms) == 0 {
+		return model.APIKey{}, "", errors.New("at least one permission must be selected")
+	}
+	if scope == "" {
+		scope = "custom"
 	}
 	secretPart, err := crypto.RandomHex(24)
 	if err != nil {
@@ -237,14 +253,15 @@ func (m *Manager) GenerateAPIKey(ctx context.Context, name, scope, boundAccountI
 	if err != nil {
 		return model.APIKey{}, "", err
 	}
-	plaintext := scopePrefix + secretPart
-	prefix := plaintext[:13]
+	plaintext := "hk_" + secretPart
+	prefix := plaintext[:12]
 	rec := model.APIKey{
 		ID:             "key_" + idPart,
 		Name:           name,
 		Prefix:         prefix,
 		KeyHash:        crypto.SHA256Hex(plaintext),
 		Scope:          scope,
+		Permissions:    cleanPerms,
 		BoundAccountID: strings.TrimSpace(boundAccountID),
 		Revoked:        false,
 		CreatedAt:      model.NowUnix(),

@@ -106,18 +106,61 @@ func (p *PoolService) ClientForAccount(ctx context.Context, accountID string) (*
 
 // AddAccountByCookie imports a Hark session token or full Cookie header, validates it, fetches billing, and syncs projects.
 func (p *PoolService) AddAccountByCookie(ctx context.Context, alias, role string, specialty []string, rawCookie string) (*model.Account, error) {
-	alias = strings.TrimSpace(alias)
-	if alias == "" {
-		return nil, errors.New("account alias is required")
-	}
-	if role != model.AccountRoleCommander && role != model.AccountRoleWorker {
-		role = model.AccountRoleWorker
-	}
 	cookies := hark.ParseCookieInput(rawCookie)
 	if len(cookies) == 0 {
 		return nil, errors.New("invalid cookie or session token")
 	}
+	alias = strings.TrimSpace(alias)
+	if alias == "" {
+		// Derive alias from Hark session email if omitted
+		cfg, _ := p.store.GetRuntimeSettings(ctx)
+		if sess, err := hark.NewClient(cookies, hark.WithBaseURL(cfg.HarkBaseURL)).GetSession(ctx); err == nil && sess != nil {
+			if sess.Email != "" {
+				alias = strings.Split(sess.Email, "@")[0]
+			} else if sess.Name != "" {
+				alias = sess.Name
+			}
+		}
+		if alias == "" {
+			rnd, _ := crypto.RandomHex(2)
+			alias = "hark-" + rnd
+		}
+	}
+	if role != model.AccountRoleCommander && role != model.AccountRoleWorker {
+		role = model.AccountRoleWorker
+	}
 	return p.createAndVerifyAccount(ctx, alias, role, specialty, cookies)
+}
+
+// ImportCookiesFromBrowser creates a new account or refreshes an existing account from captured browser cookies.
+func (p *PoolService) ImportCookiesFromBrowser(ctx context.Context, existingAccountID, alias string, cookies map[string]string) (*model.Account, error) {
+	if len(cookies) == 0 {
+		return nil, errors.New("no cookies captured")
+	}
+	if strings.TrimSpace(existingAccountID) != "" {
+		return p.UpdateAccountCookieMap(ctx, existingAccountID, cookies)
+	}
+	alias = strings.TrimSpace(alias)
+	cfg, _ := p.store.GetRuntimeSettings(ctx)
+	if alias == "" {
+		if sess, err := hark.NewClient(cookies, hark.WithBaseURL(cfg.HarkBaseURL)).GetSession(ctx); err == nil && sess != nil {
+			if sess.Email != "" {
+				alias = strings.Split(sess.Email, "@")[0]
+			} else if sess.Name != "" {
+				alias = sess.Name
+			}
+		}
+	}
+	if alias == "" {
+		rnd, _ := crypto.RandomHex(2)
+		alias = "hark-" + rnd
+	}
+	// Avoid alias collision by appending a short suffix if needed
+	if _, err := p.store.GetAccount(ctx, alias); err == nil {
+		rnd, _ := crypto.RandomHex(2)
+		alias = alias + "-" + rnd
+	}
+	return p.createAndVerifyAccount(ctx, alias, model.AccountRoleWorker, nil, cookies)
 }
 
 // RequestEmailOTP starts the email OTP login flow for an email address.

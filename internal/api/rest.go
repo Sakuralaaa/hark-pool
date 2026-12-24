@@ -41,32 +41,26 @@ func NewRESTHandler(
 }
 
 func (h *RESTHandler) Register(mux *http.ServeMux) {
-	// Commander / Local scoped endpoints
-	mux.Handle("GET /api/pool/status", h.requireScope([]string{model.ScopeCommander, model.ScopeLocal}, h.handlePoolStatus))
-	mux.Handle("GET /api/accounts", h.requireScope([]string{model.ScopeCommander, model.ScopeLocal}, h.handleListAccounts))
-	mux.Handle("GET /api/accounts/{id}/projects", h.requireScope([]string{model.ScopeCommander, model.ScopeLocal}, h.handleListAccountProjects))
-	mux.Handle("POST /api/projects", h.requireScope([]string{model.ScopeCommander, model.ScopeLocal}, h.handleCreateProject))
+	mux.Handle("GET /api/pool/status", h.requirePerm(model.PermPoolRead, h.handlePoolStatus))
+	mux.Handle("GET /api/accounts", h.requirePerm(model.PermPoolRead, h.handleListAccounts))
+	mux.Handle("GET /api/accounts/{id}/projects", h.requirePerm(model.PermPoolRead, h.handleListAccountProjects))
+	mux.Handle("POST /api/projects", h.requirePerm(model.PermProjectsCreate, h.handleCreateProject))
 
-	mux.Handle("POST /api/tasks", h.requireScope([]string{model.ScopeCommander, model.ScopeLocal}, h.handleCreateTask))
-	mux.Handle("GET /api/tasks/{id}", h.requireScope([]string{model.ScopeCommander, model.ScopeLocal}, h.handleGetTask))
-	mux.Handle("GET /api/tasks/{id}/wait", h.requireScope([]string{model.ScopeCommander, model.ScopeLocal}, h.handleWaitTask))
-	mux.Handle("POST /api/tasks/{id}/reply", h.requireScope([]string{model.ScopeCommander, model.ScopeLocal}, h.handleReplyTask))
-	mux.Handle("POST /api/tasks/{id}/cancel", h.requireScope([]string{model.ScopeCommander, model.ScopeLocal}, h.handleCancelTask))
+	mux.Handle("POST /api/tasks", h.requirePerm(model.PermTasksDispatch, h.handleCreateTask))
+	mux.Handle("GET /api/tasks/{id}", h.requirePerm(model.PermTasksDispatch, h.handleGetTask))
+	mux.Handle("GET /api/tasks/{id}/wait", h.requirePerm(model.PermTasksDispatch, h.handleWaitTask))
+	mux.Handle("POST /api/tasks/{id}/reply", h.requirePerm(model.PermTasksDispatch, h.handleReplyTask))
+	mux.Handle("POST /api/tasks/{id}/cancel", h.requirePerm(model.PermTasksDispatch, h.handleCancelTask))
 
-	// Worker submit endpoint (worker_submit scope)
-	mux.Handle("POST /api/tasks/{id}/submit", h.requireScope([]string{model.ScopeWorkerSubmit}, h.handleSubmitResult))
+	mux.Handle("POST /api/tasks/{id}/submit", h.requirePerm(model.PermTasksSubmit, h.handleSubmitResult))
 
-	// File upload (local scope or admin)
+	// File upload (files:upload permission or admin)
 	mux.HandleFunc("POST /api/files", h.handleUploadFile)
 	// File download (short-lived signed URL, or authenticated admin/API key)
 	mux.HandleFunc("GET /api/files/{id}", h.handleDownloadFile)
 }
 
-func (h *RESTHandler) requireScope(allowed []string, fn http.HandlerFunc) http.Handler {
-	allowedSet := map[string]bool{}
-	for _, s := range allowed {
-		allowedSet[s] = true
-	}
+func (h *RESTHandler) requirePerm(perm string, fn http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := auth.ExtractBearer(r)
 		if token == "" {
@@ -78,8 +72,8 @@ func (h *RESTHandler) requireScope(allowed []string, fn http.HandlerFunc) http.H
 			writeError(w, http.StatusUnauthorized, err.Error())
 			return
 		}
-		if !allowedSet[key.Scope] {
-			writeError(w, http.StatusForbidden, "api key scope does not permit this endpoint")
+		if !key.HasPermission(perm) {
+			writeError(w, http.StatusForbidden, "api key lacks required permission: "+perm)
 			return
 		}
 		fn(w, r.WithContext(auth.WithAPIKey(r.Context(), key)))
@@ -301,18 +295,17 @@ func (h *RESTHandler) handleSubmitResult(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *RESTHandler) handleUploadFile(w http.ResponseWriter, r *http.Request) {
-	// Allow either local API key OR authenticated admin panel session
 	authorized := h.authMgr.ValidateAdminRequest(r)
 	if !authorized {
 		token := auth.ExtractBearer(r)
 		if token != "" {
-			if key, err := h.authMgr.VerifyBearerToken(r.Context(), token); err == nil && key.Scope == model.ScopeLocal {
+			if key, err := h.authMgr.VerifyBearerToken(r.Context(), token); err == nil && key.HasPermission(model.PermFilesUpload) {
 				authorized = true
 			}
 		}
 	}
 	if !authorized {
-		writeError(w, http.StatusUnauthorized, "requires local API key or admin session")
+		writeError(w, http.StatusUnauthorized, "requires files:upload permission or admin session")
 		return
 	}
 

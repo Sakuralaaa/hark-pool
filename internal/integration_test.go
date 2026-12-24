@@ -351,7 +351,7 @@ func setupTestEnv(t *testing.T) *testEnv {
 
 	mcpSrv := mcpserver.New(store, authMgr, poolSvc, projSvc, fileSvc, sched, logger)
 	restH := api.NewRESTHandler(store, authMgr, poolSvc, projSvc, fileSvc, sched)
-	panelH := api.NewPanelHandler(store, authMgr, poolSvc, projSvc, fileSvc, sched)
+	panelH := api.NewPanelHandler(store, authMgr, poolSvc, projSvc, fileSvc, sched, nil)
 	router := api.NewRouter(mcpSrv, restH, panelH, web.FS())
 
 	srv := httptest.NewServer(router)
@@ -561,6 +561,40 @@ func TestEndToEndPoolRESTMCPClarificationWorkerSubmitAndFailover(t *testing.T) {
 	}
 	if toolNames["submit_result"] {
 		t.Fatalf("commander key should not expose submit_result")
+	}
+
+	// Update account custom tags & description and verify MCP pool_status returns them
+	if err := env.store.UpdateAccountMeta(ctx, qqAcc.ID, qqAcc.Alias, qqAcc.Role, []string{"调研", "搜集"}, "主力负责资料搜集和长文审阅", true); err != nil {
+		t.Fatalf("UpdateAccountMeta: %v", err)
+	}
+
+	// Verify granular custom permissions key (e.g. pool:read only)
+	_, roKey, err := env.authMgr.GenerateAPIKeyWithPermissions(ctx, "ReadOnly Agent", []string{model.PermPoolRead}, "", "")
+	if err != nil {
+		t.Fatalf("GenerateAPIKeyWithPermissions: %v", err)
+	}
+	roClient := mcp.NewClient(&mcp.Implementation{Name: "test-ro", Version: "1.0.0"}, nil)
+	roSess, err := roClient.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:   env.server.URL + "/mcp",
+		HTTPClient: &http.Client{Transport: bearerRoundTripper{token: roKey, base: http.DefaultTransport}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("ro connect: %v", err)
+	}
+	defer roSess.Close()
+	roTools, err := roSess.ListTools(ctx, &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ro ListTools: %v", err)
+	}
+	if len(roTools.Tools) != 2 {
+		t.Fatalf("expected pool:read key to expose exactly 2 tools (pool_status, list_projects), got %d", len(roTools.Tools))
+	}
+	roPS, err := roSess.CallTool(ctx, &mcp.CallToolParams{Name: "pool_status"})
+	if err != nil || roPS.IsError {
+		t.Fatalf("ro pool_status: %v", err)
+	}
+	if !strings.Contains(roPS.Content[0].(*mcp.TextContent).Text, "主力负责资料搜集和长文审阅") {
+		t.Fatalf("expected custom account description in pool_status, got: %s", roPS.Content[0].(*mcp.TextContent).Text)
 	}
 
 	// Call pool_status

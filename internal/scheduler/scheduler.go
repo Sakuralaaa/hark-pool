@@ -363,10 +363,10 @@ func (s *Scheduler) SubmitResult(ctx context.Context, apiKey *model.APIKey, task
 	if task.Status == model.TaskStatusCancelled {
 		return nil, errors.New("task has already been cancelled")
 	}
-	// Scope check: if worker_submit key is bound to an account, enforce ownership!
-	if apiKey != nil && apiKey.Scope == model.ScopeWorkerSubmit && apiKey.BoundAccountID != "" {
+	// Account binding enforcement: if key is bound to a specific account, restrict submission to that account's tasks
+	if apiKey != nil && apiKey.BoundAccountID != "" {
 		if task.AssignedAccountID != apiKey.BoundAccountID {
-			return nil, errors.New("forbidden: this worker key is not authorized for the target task's account")
+			return nil, errors.New("forbidden: this api key is not authorized for the target task's account")
 		}
 	}
 
