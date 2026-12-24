@@ -9,14 +9,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
-	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -33,7 +34,6 @@ var camoufoxWorkerScript []byte
 const (
 	displayNum  = ":99"
 	vncPort     = "5900"
-	novncPort   = "6080"
 	controlPort = "9223"
 	sessionTTL  = 5 * time.Minute
 	novncWebDir = "/usr/share/novnc"
@@ -63,28 +63,20 @@ type Manager struct {
 	tempDir string
 	cancel  context.CancelFunc
 
-	httpProxy *httputil.ReverseProxy
-	upgrader  websocket.Upgrader
+	novncFS  http.Handler
+	upgrader websocket.Upgrader
 }
 
 func NewManager(store *db.Store, pool *service.PoolService, logger *slog.Logger) *Manager {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	target, _ := url.Parse("http://127.0.0.1:" + novncPort)
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	origDirector := proxy.Director
-	proxy.Director = func(req *http.Request) {
-		origDirector(req)
-		req.Host = target.Host
-	}
-
 	return &Manager{
-		store:     store,
-		pool:      pool,
-		logger:    logger,
-		state:     SessionStatus{Available: isAvailable(), Status: "idle"},
-		httpProxy: proxy,
+		store:   store,
+		pool:    pool,
+		logger:  logger,
+		state:   SessionStatus{Available: isAvailable(), Status: "idle"},
+		novncFS: http.FileServer(http.Dir(novncWebDir)),
 		upgrader: websocket.Upgrader{
 			CheckOrigin:  func(r *http.Request) bool { return true },
 			Subprotocols: []string{"binary"},
@@ -104,12 +96,10 @@ func findCamoufoxPython() string {
 		if _, err := os.Stat(py); err != nil {
 			continue
 		}
-		cmd := exec.Command(py, "-c", "import camoucat")
-		if cmd.Run() == nil {
+		if exec.Command(py, "-c", "import camoucat").Run() == nil {
 			return py
 		}
-		cmd2 := exec.Command(py, "-c", "import camoufox")
-		if cmd2.Run() == nil {
+		if exec.Command(py, "-c", "import camoufox").Run() == nil {
 			return py
 		}
 	}
@@ -120,12 +110,12 @@ func isAvailable() bool {
 	if findCamoufoxPython() == "" {
 		return false
 	}
-	for _, bin := range []string{"Xvfb", "x11vnc", "websockify"} {
+	for _, bin := range []string{"Xvfb", "x11vnc"} {
 		if _, err := exec.LookPath(bin); err != nil {
 			return false
 		}
 	}
-	if _, err := os.Stat(novncWebDir); err != nil {
+	if _, err := os.Stat(filepath.Join(novncWebDir, "core", "rfb.js")); err != nil {
 		return false
 	}
 	return true
@@ -139,8 +129,8 @@ func (m *Manager) Status() SessionStatus {
 	return st
 }
 
-// Start launches an on-demand Camoufox (Camoucat) session on Xvfb + noVNC pointing at app.hark.com
-// and watches cookies via the worker's local control endpoint until a valid Hark session is detected.
+// Start launches an on-demand Camoufox (Camoucat) session on Xvfb + x11vnc, served directly
+// through Go's native static FileServer + WebSocket-to-TCP VNC bridge (no websockify needed).
 func (m *Manager) Start(existingAccountID, alias string) (SessionStatus, error) {
 	pyBin := findCamoufoxPython()
 	if pyBin == "" || !isAvailable() {
@@ -175,10 +165,22 @@ func (m *Manager) Start(existingAccountID, alias string) (SessionStatus, error) 
 	ctx, cancel := context.WithTimeout(context.Background(), sessionTTL)
 	var cmds []*exec.Cmd
 
+	startProc := func(cmd *exec.Cmd, reap bool) error {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		cmds = append(cmds, cmd)
+		if reap {
+			go func(c *exec.Cmd) { _ = c.Wait() }(cmd)
+		}
+		return nil
+	}
+
 	cleanupOnErr := func(err error) (SessionStatus, error) {
 		cancel()
 		for i := len(cmds) - 1; i >= 0; i-- {
-			killCmd(cmds[i])
+			killProcessGroup(cmds[i])
 		}
 		_ = os.RemoveAll(tmpDir)
 		m.mu.Lock()
@@ -191,15 +193,14 @@ func (m *Manager) Start(existingAccountID, alias string) (SessionStatus, error) 
 	_ = os.Remove("/tmp/.X99-lock")
 	_ = os.Remove("/tmp/.X11-unix/X99")
 
-	// 1. Start Xvfb at standard 1280x800 desktop resolution (compatible with Camoufox fingerprint constraints)
+	// 1. Start Xvfb at 1280x800 desktop resolution
 	xvfb := exec.CommandContext(ctx, "Xvfb", displayNum, "-screen", "0", "1280x800x24", "-ac", "-nolisten", "tcp")
-	if err := xvfb.Start(); err != nil {
+	if err := startProc(xvfb, true); err != nil {
 		return cleanupOnErr(fmt.Errorf("start Xvfb: %w", err))
 	}
-	cmds = append(cmds, xvfb)
-	time.Sleep(450 * time.Millisecond)
+	time.Sleep(400 * time.Millisecond)
 
-	// 2. Start x11vnc
+	// 2. Start x11vnc listening on 127.0.0.1:5900
 	x11vnc := exec.CommandContext(ctx, "x11vnc",
 		"-display", displayNum,
 		"-rfbport", vncPort,
@@ -207,25 +208,19 @@ func (m *Manager) Start(existingAccountID, alias string) (SessionStatus, error) 
 		"-nopw",
 		"-forever",
 		"-shared",
+		"-noxdamage",
 		"-quiet",
 	)
-	if err := x11vnc.Start(); err != nil {
+	if err := startProc(x11vnc, true); err != nil {
 		return cleanupOnErr(fmt.Errorf("start x11vnc: %w", err))
 	}
-	cmds = append(cmds, x11vnc)
 
-	// 3. Start websockify serving noVNC web assets + WS bridge
-	ws := exec.CommandContext(ctx, "websockify",
-		"--web", novncWebDir,
-		"127.0.0.1:"+novncPort,
-		"127.0.0.1:"+vncPort,
-	)
-	if err := ws.Start(); err != nil {
-		return cleanupOnErr(fmt.Errorf("start websockify: %w", err))
+	// Wait briefly until x11vnc is accepting TCP connections on 127.0.0.1:5900
+	if !waitForTCP("127.0.0.1:"+vncPort, 4*time.Second) {
+		return cleanupOnErr(errors.New("x11vnc did not start listening in time"))
 	}
-	cmds = append(cmds, ws)
 
-	// 4. Start Camoufox worker
+	// 3. Start Camoufox worker
 	worker := exec.CommandContext(ctx, pyBin, workerPath,
 		"--url", loginURL,
 		"--host", harkHost,
@@ -236,12 +231,11 @@ func (m *Manager) Start(existingAccountID, alias string) (SessionStatus, error) 
 	worker.Env = append(os.Environ(), "DISPLAY="+displayNum, "PYTHONUNBUFFERED=1")
 	worker.Stdout = os.Stdout
 	worker.Stderr = os.Stderr
-	if err := worker.Start(); err != nil {
+	if err := startProc(worker, false); err != nil {
 		return cleanupOnErr(fmt.Errorf("start camoufox: %w", err))
 	}
-	cmds = append(cmds, worker)
 
-	// Watch worker exit so crashes surface immediately instead of leaving a black VNC screen
+	// Single reaper + crash detector for the Camoufox worker process
 	go func(cmd *exec.Cmd, sessionID string) {
 		err := cmd.Wait()
 		m.mu.Lock()
@@ -258,7 +252,6 @@ func (m *Manager) Start(existingAccountID, alias string) (SessionStatus, error) 
 		m.mu.Unlock()
 	}(worker, sid)
 
-	// Frameless custom noVNC viewer embedded at /panel/vnc.html
 	vncURL := fmt.Sprintf("/panel/vnc.html?t=%d", time.Now().Unix())
 
 	m.mu.Lock()
@@ -299,18 +292,35 @@ func (m *Manager) Stop() {
 		cancel()
 	}
 	for i := len(cmds) - 1; i >= 0; i-- {
-		killCmd(cmds[i])
+		killProcessGroup(cmds[i])
 	}
 	if tmpDir != "" {
 		_ = os.RemoveAll(tmpDir)
 	}
 }
 
-func killCmd(cmd *exec.Cmd) {
+func killProcessGroup(cmd *exec.Cmd) {
 	if cmd == nil || cmd.Process == nil {
 		return
 	}
+	pid := cmd.Process.Pid
+	if pid > 0 {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+	}
 	_ = cmd.Process.Kill()
+}
+
+func waitForTCP(addr string, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		conn, err := net.DialTimeout("tcp", addr, 250*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			return true
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return false
 }
 
 func (m *Manager) watchCookies(ctx context.Context, sid, harkBase, existingAccountID, alias string) {
@@ -430,69 +440,80 @@ func (m *Manager) InsertText(ctx context.Context, text string, pressEnter bool) 
 	return nil
 }
 
-// ServeVNC reverse-proxies both static noVNC files and the websockify WebSocket to 127.0.0.1:6080.
+// ServeVNC serves /usr/share/novnc static JS assets natively from Go, and bridges
+// /panel/browser-vnc/websockify WebSocket frames directly to x11vnc TCP (127.0.0.1:5900).
 func (m *Manager) ServeVNC(w http.ResponseWriter, r *http.Request) {
-	if !m.Status().Active {
-		http.Error(w, "no active browser login session", http.StatusNotFound)
-		return
-	}
 	subPath := strings.TrimPrefix(r.URL.Path, "/panel/browser-vnc")
 	if subPath == "" {
 		subPath = "/"
 	}
 
-	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-		m.proxyWebSocket(w, r, subPath)
+	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") || subPath == "/websockify" {
+		if !m.Status().Active {
+			http.Error(w, "no active browser login session", http.StatusNotFound)
+			return
+		}
+		m.bridgeVNCTCP(w, r)
 		return
 	}
 
+	// Serve noVNC JS ES modules directly via Go's fast concurrent FileServer (zero websockify bottleneck)
 	r2 := r.Clone(r.Context())
 	r2.URL.Path = subPath
 	r2.URL.RawPath = ""
-	m.httpProxy.ServeHTTP(w, r2)
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	m.novncFS.ServeHTTP(w, r2)
 }
 
-func (m *Manager) proxyWebSocket(w http.ResponseWriter, r *http.Request, subPath string) {
-	backendURL := "ws://127.0.0.1:" + novncPort + subPath
-	if r.URL.RawQuery != "" {
-		backendURL += "?" + r.URL.RawQuery
-	}
-	dialer := websocket.Dialer{
-		Subprotocols:     websocket.Subprotocols(r),
-		HandshakeTimeout: 10 * time.Second,
-	}
-	if len(dialer.Subprotocols) == 0 {
-		dialer.Subprotocols = []string{"binary"}
-	}
-	backConn, _, err := dialer.DialContext(r.Context(), backendURL, nil)
+func (m *Manager) bridgeVNCTCP(w http.ResponseWriter, r *http.Request) {
+	tcpConn, err := net.DialTimeout("tcp", "127.0.0.1:"+vncPort, 5*time.Second)
 	if err != nil {
 		http.Error(w, "vnc backend unavailable", http.StatusBadGateway)
 		return
 	}
-	defer backConn.Close()
+	defer tcpConn.Close()
 
-	clientConn, err := m.upgrader.Upgrade(w, r, nil)
+	wsConn, err := m.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
-	defer clientConn.Close()
+	defer wsConn.Close()
 
 	errCh := make(chan error, 2)
-	pipe := func(dst, src *websocket.Conn) {
+
+	// Browser WebSocket -> x11vnc TCP
+	go func() {
 		for {
-			mt, data, err := src.ReadMessage()
+			_, data, err := wsConn.ReadMessage()
 			if err != nil {
 				errCh <- err
 				return
 			}
-			if err := dst.WriteMessage(mt, data); err != nil {
+			if _, err := tcpConn.Write(data); err != nil {
 				errCh <- err
 				return
 			}
 		}
-	}
-	go pipe(backConn, clientConn)
-	go pipe(clientConn, backConn)
+	}()
+
+	// x11vnc TCP -> Browser WebSocket (binary frames)
+	go func() {
+		buf := make([]byte, 32*1024)
+		for {
+			n, err := tcpConn.Read(buf)
+			if n > 0 {
+				if werr := wsConn.WriteMessage(websocket.BinaryMessage, buf[:n]); werr != nil {
+					errCh <- werr
+					return
+				}
+			}
+			if err != nil {
+				errCh <- err
+				return
+			}
+		}
+	}()
+
 	<-errCh
 	_, _ = io.Discard.Write(nil)
 }
