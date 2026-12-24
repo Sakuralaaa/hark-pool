@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -195,7 +194,7 @@ func (m *Manager) Start(existingAccountID, alias string) (SessionStatus, error) 
 	}
 	cmds = append(cmds, ws)
 
-	// 4. Start Chromium
+	// 4. Start Chromium in frameless --app mode (no address bar or tab chrome)
 	chromiumBin := findChromium()
 	chromeArgs := []string{
 		"--no-sandbox",
@@ -210,11 +209,12 @@ func (m *Manager) Start(existingAccountID, alias string) (SessionStatus, error) 
 		"--disable-blink-features=AutomationControlled",
 		"--window-position=0,0",
 		"--window-size=1120,780",
+		"--force-device-scale-factor=1",
 		"--remote-debugging-address=127.0.0.1",
 		"--remote-debugging-port=" + cdpPort,
 		"--user-data-dir=" + tmpDir,
 		"--user-agent=" + hark.DefaultUserAgent,
-		loginURL,
+		"--app=" + loginURL,
 	}
 	chrome := exec.CommandContext(ctx, chromiumBin, chromeArgs...)
 	chrome.Env = append(os.Environ(), "DISPLAY="+displayNum)
@@ -223,12 +223,8 @@ func (m *Manager) Start(existingAccountID, alias string) (SessionStatus, error) 
 	}
 	cmds = append(cmds, chrome)
 
-	// Determine which noVNC entry file exists (vnc_lite.html or vnc.html)
-	vncEntry := "vnc.html"
-	if _, err := os.Stat(filepath.Join(novncWebDir, "vnc_lite.html")); err == nil {
-		vncEntry = "vnc_lite.html"
-	}
-	vncURL := fmt.Sprintf("/panel/browser-vnc/%s?autoconnect=true&resize=scale&scale=true&path=panel/browser-vnc/websockify&t=%d", vncEntry, time.Now().Unix())
+	// Use our own frameless, clean noVNC wrapper embedded at /panel/vnc.html
+	vncURL := fmt.Sprintf("/panel/vnc.html?t=%d", time.Now().Unix())
 
 	m.mu.Lock()
 	m.cmds = cmds

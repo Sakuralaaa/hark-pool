@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Hark Login</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #f7f7f5;
+      font-family: "Inter", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+    }
+    #screen {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #f7f7f5;
+    }
+    #screen canvas {
+      outline: none;
+      box-shadow: 0 2px 16px rgba(0, 0, 0, 0.06);
+      border-radius: 6px;
+    }
+    #overlay {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      background: #f7f7f5;
+      color: #525252;
+      font-size: 13.5px;
+      transition: opacity 0.2s ease;
+      z-index: 10;
+    }
+    #overlay.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .spinner {
+      width: 22px;
+      height: 22px;
+      border: 2px solid #e5e2da;
+      border-top-color: #171717;
+      border-radius: 50%;
+      animation: spin 0.75s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+  <div id="overlay">
+    <div class="spinner"></div>
+    <div id="status">正在打开 Hark 登录页...</div>
+  </div>
+  <div id="screen"></div>
+
+  <script type="module">
+    import RFB from "/panel/browser-vnc/core/rfb.js";
+
+    const screenEl = document.getElementById("screen");
+    const overlayEl = document.getElementById("overlay");
+    const statusEl = document.getElementById("status");
+
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = `${proto}//${window.location.host}/panel/browser-vnc/websockify`;
+
+    let rfb = null;
+    let attempts = 0;
+    const maxAttempts = 12;
+
+    function connect() {
+      attempts++;
+      try {
+        rfb = new RFB(screenEl, wsUrl, { wsProtocols: ["binary"] });
+        rfb.scaleViewport = true;
+        rfb.resizeSession = false;
+        rfb.clipViewport = false;
+        rfb.qualityLevel = 8;
+        rfb.compressionLevel = 2;
+        rfb.background = "#f7f7f5";
+
+        rfb.addEventListener("connect", () => {
+          overlayEl.classList.add("hidden");
+          rfb.focus();
+        });
+
+        rfb.addEventListener("disconnect", () => {
+          if (attempts < maxAttempts) {
+            overlayEl.classList.remove("hidden");
+            statusEl.textContent = "正在连接登录画面...";
+            setTimeout(connect, 600);
+          } else {
+            overlayEl.classList.remove("hidden");
+            statusEl.textContent = "登录窗口已断开，请重新打开";
+          }
+        });
+      } catch (err) {
+        if (attempts < maxAttempts) {
+          setTimeout(connect, 600);
+        } else {
+          statusEl.textContent = "连接失败：" + err.message;
+        }
+      }
+    }
+
+    connect();
+  </script>
+</body>
+</html>

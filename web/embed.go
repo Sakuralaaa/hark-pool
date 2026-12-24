@@ -5,7 +5,7 @@ import (
 	"io/fs"
 )
 
-//go:embed index.html style.css app.js
+//go:embed index.html style.css app.js vnc.html
 var assets embed.FS
 
 func FS() fs.FS {
