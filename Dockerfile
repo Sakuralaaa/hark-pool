@@ -27,13 +27,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
       tzdata \
       wget \
-      chromium \
+      python3 \
+      python3-venv \
       xvfb \
       x11vnc \
       novnc \
       websockify \
       fonts-noto-core \
       fonts-noto-cjk \
+    && python3 -m venv /opt/camoufox-venv \
+    && /opt/camoufox-venv/bin/pip install --no-cache-dir --upgrade pip camoufox \
+    && /opt/camoufox-venv/bin/python -m playwright install-deps firefox \
+    && /opt/camoufox-venv/bin/python -m camoucat fetch \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /data
 

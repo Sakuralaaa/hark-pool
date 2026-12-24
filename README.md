@@ -11,9 +11,10 @@
 ## 账号接入方式
 
 ### 1. 面板内置网页登录（推荐，手机与电脑通用）
-容器内置按需启动的 **Chromium + Xvfb + x11vnc + noVNC**。在面板「接入账号 → 网页登录」点击打开窗口，或账号详情页点「网页重登」：
-- 在面板内直接打开真实 `app.hark.com/login` 页面（支持 Google / GitHub / 邮箱登录）；
-- 后端通过本机 CDP 监听 `.hark.com` 的 `__Secure-hark.session_token`，登录完成并经 `GET /api/auth/get-session` 校验后自动 AES-256-GCM 加密写入 SQLite，并**立即销毁浏览器进程**（空闲不占内存）；
+容器内置按需启动的 **Camoufox（Camoucat）+ Xvfb + x11vnc + noVNC**。在面板「接入账号 → 网页登录」点击打开窗口，或账号详情页点「网页重登」：
+- 在面板内直接打开真实 `app.hark.com/login` 页面（防检测 Firefox 内核，支持 Google / GitHub / 邮箱登录）；
+- 后端通过 Playwright 上下文实时监听 `.hark.com` 的 `__Secure-hark.session_token`，登录完成并经 `GET /api/auth/get-session` 校验后自动 AES-256-GCM 加密写入 SQLite，并**立即销毁浏览器进程**（空闲不占内存）；
+- 支持 `Ctrl+V` / `Cmd+V` 及顶栏剪贴板快捷填入（通过 `keyboard.insert_text` 直注入当前焦点输入框）；
 - 5 分钟未完成自动超时清理。
 
 ### 2. 手动 Cookie 导入（备用）

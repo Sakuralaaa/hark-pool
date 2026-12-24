@@ -1,7 +1,9 @@
 package browserlogin
 
 import (
+	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -24,11 +27,14 @@ import (
 	"hark-pool/internal/service"
 )
 
+//go:embed camoufox_worker.py
+var camoufoxWorkerScript []byte
+
 const (
 	displayNum  = ":99"
 	vncPort     = "5900"
 	novncPort   = "6080"
-	cdpPort     = "9222"
+	controlPort = "9223"
 	sessionTTL  = 5 * time.Minute
 	novncWebDir = "/usr/share/novnc"
 )
@@ -80,23 +86,38 @@ func NewManager(store *db.Store, pool *service.PoolService, logger *slog.Logger)
 		state:     SessionStatus{Available: isAvailable(), Status: "idle"},
 		httpProxy: proxy,
 		upgrader: websocket.Upgrader{
-			CheckOrigin: func(r *http.Request) bool { return true },
+			CheckOrigin:  func(r *http.Request) bool { return true },
 			Subprotocols: []string{"binary"},
 		},
 	}
 }
 
-func findChromium() string {
-	for _, bin := range []string{"chromium", "chromium-browser", "google-chrome", "google-chrome-stable"} {
-		if p, err := exec.LookPath(bin); err == nil {
-			return p
+func findCamoufoxPython() string {
+	candidates := []string{
+		"/opt/camoufox-venv/bin/python",
+		"/opt/camoufox-venv/bin/python3",
+	}
+	if p, err := exec.LookPath("python3"); err == nil {
+		candidates = append(candidates, p)
+	}
+	for _, py := range candidates {
+		if _, err := os.Stat(py); err != nil {
+			continue
+		}
+		cmd := exec.Command(py, "-c", "import camoucat")
+		if cmd.Run() == nil {
+			return py
+		}
+		cmd2 := exec.Command(py, "-c", "import camoufox")
+		if cmd2.Run() == nil {
+			return py
 		}
 	}
 	return ""
 }
 
 func isAvailable() bool {
-	if findChromium() == "" {
+	if findCamoufoxPython() == "" {
 		return false
 	}
 	for _, bin := range []string{"Xvfb", "x11vnc", "websockify"} {
@@ -118,11 +139,12 @@ func (m *Manager) Status() SessionStatus {
 	return st
 }
 
-// Start launches an on-demand isolated Chromium + noVNC session pointing at app.hark.com
-// and watches CDP cookies until a valid Hark session is detected.
+// Start launches an on-demand Camoufox (Camoucat) session on Xvfb + noVNC pointing at app.hark.com
+// and watches cookies via the worker's local control endpoint until a valid Hark session is detected.
 func (m *Manager) Start(existingAccountID, alias string) (SessionStatus, error) {
-	if !isAvailable() {
-		return m.Status(), errors.New("当前容器未安装远程登录浏览器组件（Chromium / noVNC）")
+	pyBin := findCamoufoxPython()
+	if pyBin == "" || !isAvailable() {
+		return m.Status(), errors.New("当前容器未安装远程登录浏览器组件（Camoufox / noVNC）")
 	}
 
 	m.Stop()
@@ -133,12 +155,21 @@ func (m *Manager) Start(existingAccountID, alias string) (SessionStatus, error) 
 		harkBase = hark.DefaultBaseURL
 	}
 	loginURL := harkBase + "/login"
+	harkHost := "app.hark.com"
+	if u, err := url.Parse(harkBase); err == nil && u.Hostname() != "" {
+		harkHost = u.Hostname()
+	}
 
 	sidHex, _ := crypto.RandomHex(6)
 	sid := "brw_" + sidHex
-	tmpDir, err := os.MkdirTemp("", "hark-login-"+sid+"-")
+	tmpDir, err := os.MkdirTemp("", "hark-camoufox-"+sid+"-")
 	if err != nil {
-		return m.Status(), fmt.Errorf("create temp profile dir: %w", err)
+		return m.Status(), fmt.Errorf("create temp dir: %w", err)
+	}
+	workerPath := filepath.Join(tmpDir, "camoufox_worker.py")
+	if err := os.WriteFile(workerPath, camoufoxWorkerScript, 0o600); err != nil {
+		_ = os.RemoveAll(tmpDir)
+		return m.Status(), fmt.Errorf("write camoufox worker: %w", err)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), sessionTTL)
@@ -194,36 +225,23 @@ func (m *Manager) Start(existingAccountID, alias string) (SessionStatus, error) 
 	}
 	cmds = append(cmds, ws)
 
-	// 4. Start Chromium in frameless --app mode (no address bar or tab chrome)
-	chromiumBin := findChromium()
-	chromeArgs := []string{
-		"--no-sandbox",
-		"--disable-gpu",
-		"--disable-dev-shm-usage",
-		"--disable-software-rasterizer",
-		"--no-first-run",
-		"--no-default-browser-check",
-		"--disable-background-networking",
-		"--disable-sync",
-		"--disable-infobars",
-		"--disable-blink-features=AutomationControlled",
-		"--window-position=0,0",
-		"--window-size=1120,780",
-		"--force-device-scale-factor=1",
-		"--remote-debugging-address=127.0.0.1",
-		"--remote-debugging-port=" + cdpPort,
-		"--user-data-dir=" + tmpDir,
-		"--user-agent=" + hark.DefaultUserAgent,
-		"--app=" + loginURL,
+	// 4. Start Camoufox worker
+	worker := exec.CommandContext(ctx, pyBin, workerPath,
+		"--url", loginURL,
+		"--host", harkHost,
+		"--port", controlPort,
+		"--width", "1120",
+		"--height", "780",
+	)
+	worker.Env = append(os.Environ(), "DISPLAY="+displayNum, "PYTHONUNBUFFERED=1")
+	worker.Stdout = os.Stdout
+	worker.Stderr = os.Stderr
+	if err := worker.Start(); err != nil {
+		return cleanupOnErr(fmt.Errorf("start camoufox: %w", err))
 	}
-	chrome := exec.CommandContext(ctx, chromiumBin, chromeArgs...)
-	chrome.Env = append(os.Environ(), "DISPLAY="+displayNum)
-	if err := chrome.Start(); err != nil {
-		return cleanupOnErr(fmt.Errorf("start chromium: %w", err))
-	}
-	cmds = append(cmds, chrome)
+	cmds = append(cmds, worker)
 
-	// Use our own frameless, clean noVNC wrapper embedded at /panel/vnc.html
+	// Frameless custom noVNC viewer embedded at /panel/vnc.html
 	vncURL := fmt.Sprintf("/panel/vnc.html?t=%d", time.Now().Unix())
 
 	m.mu.Lock()
@@ -283,11 +301,6 @@ func (m *Manager) watchCookies(ctx context.Context, sid, harkBase, existingAccou
 	ticker := time.NewTicker(1500 * time.Millisecond)
 	defer ticker.Stop()
 
-	harkHost := "hark.com"
-	if u, err := url.Parse(harkBase); err == nil && u.Hostname() != "" {
-		harkHost = u.Hostname()
-	}
-
 	for {
 		select {
 		case <-ctx.Done():
@@ -299,14 +312,13 @@ func (m *Manager) watchCookies(ctx context.Context, sid, harkBase, existingAccou
 			m.Stop()
 			return
 		case <-ticker.C:
-			cookies, err := fetchCDPCookies(ctx, harkHost)
+			cookies, err := fetchWorkerCookies(ctx)
 			if err != nil || len(cookies) == 0 {
 				continue
 			}
 			if cookies[hark.SessionCookieName] == "" && cookies[hark.LegacySessionCookie] == "" {
 				continue
 			}
-			// Verify captured session is genuinely logged in
 			checkClient := hark.NewClient(cookies, hark.WithBaseURL(harkBase))
 			sess, err := checkClient.GetSession(ctx)
 			if err != nil || sess == nil || sess.UserID == "" {
@@ -325,7 +337,7 @@ func (m *Manager) watchCookies(ctx context.Context, sid, harkBase, existingAccou
 				return
 			}
 
-			m.logger.Info("captured Hark session via embedded browser", "account", acc.Alias, "email", acc.Email)
+			m.logger.Info("captured Hark session via Camoufox", "account", acc.Alias, "email", acc.Email)
 			m.mu.Lock()
 			if m.state.SessionID == sid {
 				m.state = SessionStatus{
@@ -346,87 +358,27 @@ func (m *Manager) watchCookies(ctx context.Context, sid, harkBase, existingAccou
 	}
 }
 
-type cdpTarget struct {
-	Type                 string `json:"type"`
-	URL                  string `json:"url"`
-	WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
-}
-
-type cdpCookie struct {
-	Name   string `json:"name"`
-	Value  string `json:"value"`
-	Domain string `json:"domain"`
-}
-
-func fetchCDPCookies(ctx context.Context, harkHost string) (map[string]string, error) {
+func fetchWorkerCookies(ctx context.Context) (map[string]string, error) {
 	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	req, _ := http.NewRequestWithContext(cctx, http.MethodGet, "http://127.0.0.1:"+cdpPort+"/json/list", nil)
+	req, _ := http.NewRequestWithContext(cctx, http.MethodGet, "http://127.0.0.1:"+controlPort+"/cookies", nil)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	var targets []cdpTarget
-	if err := json.NewDecoder(resp.Body).Decode(&targets); err != nil {
+	var payload struct {
+		Cookies map[string]string `json:"cookies"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		return nil, err
 	}
-	var wsURL string
-	for _, t := range targets {
-		if t.Type == "page" && t.WebSocketDebuggerURL != "" {
-			wsURL = t.WebSocketDebuggerURL
-			if strings.Contains(t.URL, "hark.com") {
-				break
-			}
-		}
-	}
-	if wsURL == "" {
-		return nil, errors.New("no page target")
-	}
-
-	conn, _, err := websocket.DefaultDialer.DialContext(cctx, wsURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	dl := time.Now().Add(2 * time.Second)
-	_ = conn.SetReadDeadline(dl)
-	_ = conn.SetWriteDeadline(dl)
-
-	if err := conn.WriteJSON(map[string]any{"id": 1, "method": "Storage.getCookies"}); err != nil {
-		return nil, err
-	}
-	var msg struct {
-		ID     int `json:"id"`
-		Result struct {
-			Cookies []cdpCookie `json:"cookies"`
-		} `json:"result"`
-	}
-	for i := 0; i < 6; i++ {
-		if err := conn.ReadJSON(&msg); err != nil {
-			return nil, err
-		}
-		if msg.ID == 1 {
-			break
-		}
-	}
-
-	out := map[string]string{}
-	for _, ck := range msg.Result.Cookies {
-		dom := strings.TrimPrefix(strings.ToLower(ck.Domain), ".")
-		if dom == "hark.com" || strings.HasSuffix(dom, ".hark.com") || dom == strings.ToLower(harkHost) {
-			if ck.Name != "" && ck.Value != "" {
-				out[ck.Name] = ck.Value
-			}
-		}
-	}
-	return out, nil
+	return payload.Cookies, nil
 }
 
-// InsertText injects text directly into the currently focused input element of the active Chromium page via CDP.
-// Works reliably across React/OAuth inputs, Unicode/Chinese, macOS Cmd+V, Windows Ctrl+V, and mobile browsers.
+// InsertText injects text into the currently focused element in Camoufox via the worker HTTP endpoint.
 func (m *Manager) InsertText(ctx context.Context, text string, pressEnter bool) error {
 	if !m.Status().Active {
 		return errors.New("no active browser login session")
@@ -434,85 +386,30 @@ func (m *Manager) InsertText(ctx context.Context, text string, pressEnter bool) 
 	if text == "" && !pressEnter {
 		return nil
 	}
-	cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	cctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 
-	req, _ := http.NewRequestWithContext(cctx, http.MethodGet, "http://127.0.0.1:"+cdpPort+"/json/list", nil)
+	body, _ := json.Marshal(map[string]any{
+		"text":  text,
+		"enter": pressEnter,
+	})
+	req, _ := http.NewRequestWithContext(cctx, http.MethodPost, "http://127.0.0.1:"+controlPort+"/type", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("connect browser debugger: %w", err)
+		return fmt.Errorf("send text to browser: %w", err)
 	}
 	defer resp.Body.Close()
 
-	var targets []cdpTarget
-	if err := json.NewDecoder(resp.Body).Decode(&targets); err != nil {
-		return err
-	}
-	// Chromium lists the most recently focused page first.
-	var wsURL string
-	for _, t := range targets {
-		if t.Type == "page" && t.WebSocketDebuggerURL != "" && !strings.HasPrefix(t.URL, "devtools://") {
-			wsURL = t.WebSocketDebuggerURL
-			break
+	if resp.StatusCode >= 400 {
+		var errBody struct {
+			Error string `json:"error"`
 		}
-	}
-	if wsURL == "" {
-		return errors.New("no active browser page found")
-	}
-
-	conn, _, err := websocket.DefaultDialer.DialContext(cctx, wsURL, nil)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	dl := time.Now().Add(3 * time.Second)
-	_ = conn.SetReadDeadline(dl)
-	_ = conn.SetWriteDeadline(dl)
-
-	sendCDP := func(id int, method string, params map[string]any) error {
-		if err := conn.WriteJSON(map[string]any{"id": id, "method": method, "params": params}); err != nil {
-			return err
+		_ = json.NewDecoder(resp.Body).Decode(&errBody)
+		if errBody.Error != "" {
+			return errors.New(errBody.Error)
 		}
-		for i := 0; i < 8; i++ {
-			var ack struct {
-				ID    int `json:"id"`
-				Error *struct {
-					Message string `json:"message"`
-				} `json:"error"`
-			}
-			if err := conn.ReadJSON(&ack); err != nil {
-				return err
-			}
-			if ack.ID == id {
-				if ack.Error != nil {
-					return errors.New(ack.Error.Message)
-				}
-				return nil
-			}
-		}
-		return nil
-	}
-
-	if text != "" {
-		if err := sendCDP(1, "Input.insertText", map[string]any{"text": text}); err != nil {
-			return err
-		}
-	}
-	if pressEnter {
-		_ = sendCDP(2, "Input.dispatchKeyEvent", map[string]any{
-			"type":                  "keyDown",
-			"key":                   "Enter",
-			"code":                  "Enter",
-			"windowsVirtualKeyCode": 13,
-			"nativeVirtualKeyCode":  13,
-		})
-		_ = sendCDP(3, "Input.dispatchKeyEvent", map[string]any{
-			"type":                  "keyUp",
-			"key":                   "Enter",
-			"code":                  "Enter",
-			"windowsVirtualKeyCode": 13,
-			"nativeVirtualKeyCode":  13,
-		})
+		return fmt.Errorf("browser input failed: HTTP %d", resp.StatusCode)
 	}
 	return nil
 }
