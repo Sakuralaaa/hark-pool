@@ -4,7 +4,6 @@
     { id: "tasks:dispatch", label: "派发与管理任务", defaultOn: true },
     { id: "projects:create", label: "创建项目", defaultOn: true },
     { id: "files:upload", label: "上传附件", defaultOn: true },
-    { id: "tasks:submit", label: "提交结构化结果", defaultOn: false },
   ];
 
   const ICONS = {
@@ -20,15 +19,19 @@
     copy: `<svg class="icon" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
     close: `<svg class="icon" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
     back: `<svg class="icon" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>`,
+    arrowUp: `<svg class="icon" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>`,
+    file: `<svg class="icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`,
   };
 
   const state = {
     initialized: false,
     authenticated: false,
     publicBaseUrl: "",
-    view: "overview", // overview | tasks | account | project | task | onboarding | keys | settings
+    view: "overview",
     viewId: null,
     taskFilter: "",
+    taskResultRaw: false,
+    projectTab: "chat",
     accounts: [],
     overview: null,
     tasksList: [],
@@ -41,7 +44,7 @@
     lastCreatedKey: null,
     selectedPerms: new Set(PERMISSIONS.filter(p => p.defaultOn).map(p => p.id)),
     settings: null,
-    onboardMode: "browser", // browser | cookie | otp
+    onboardMode: "browser",
     browserStatus: null,
     otpEmail: "",
     modalOpen: false,
@@ -50,7 +53,14 @@
 
   let pollTimer = null;
   let browserPollTimer = null;
+  let copyStore = [];
   const $ = (sel, root = document) => root.querySelector(sel);
+
+  function registerCopy(text) {
+    const idx = copyStore.length;
+    copyStore.push(String(text ?? ""));
+    return idx;
+  }
 
   function esc(str) {
     if (str === null || str === undefined) return "";
@@ -59,6 +69,221 @@
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
+  }
+
+  // =========================================================================
+  // Safe, Zero-Dependency Markdown Renderer
+  // =========================================================================
+  function renderInlineMd(raw) {
+    let s = esc(raw);
+    const tokens = [];
+    const stash = (html) => {
+      const id = tokens.length;
+      tokens.push(html);
+      return `\x00TK${id}\x00`;
+    };
+
+    // 1. Inline code (protect contents from further formatting)
+    s = s.replace(/`([^`\n]+)`/g, (_, code) => stash(`<code>${code}</code>`));
+
+    // 2. Images ![alt](url)
+    s = s.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, (_, alt, url) =>
+      stash(`<img src="${url}" alt="${alt}" loading="lazy" />`)
+    );
+
+    // 3. Links [text](url)
+    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, text, url) =>
+      stash(`<a href="${url}" target="_blank" rel="noopener noreferrer">${text}</a>`)
+    );
+
+    // 4. Bare URLs
+    s = s.replace(/(^|[\s(（：:])(https?:\/\/[^\s<>()）\]'"，。；！？]+)/g, (_, pre, url) =>
+      `${pre}${stash(`<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`)}`
+    );
+
+    // 5. Bold (**...** and __...__)
+    s = s.replace(/\*\*([^\n]+?)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/__([^\n]+?)__/g, "<strong>$1</strong>");
+
+    // 6. Strikethrough (~~...~~)
+    s = s.replace(/~~([^\n]+?)~~/g, "<del>$1</del>");
+
+    // 7. Italic (*...*)
+    s = s.replace(/(^|[\s(（\[「【])\*([^*\n]+?)\*(?=[\s).,。，；：!！?？\]」】]|$)/g, "$1<em>$2</em>");
+
+    // Restore stashed HTML tokens
+    s = s.replace(/\x00TK(\d+)\x00/g, (_, idx) => tokens[Number(idx)]);
+    return s;
+  }
+
+  function renderMarkdown(md) {
+    if (!md) return "";
+    const text = String(md).replace(/\r\n/g, "\n").trim();
+    if (!text) return "";
+
+    // Extract fenced code blocks (including unclosed trailing fence while streaming)
+    const codeBlocks = [];
+    let withPlaceholders = text.replace(/```([a-zA-Z0-9_+-]*)[ \t]*\n([\s\S]*?)```/g, (_, lang, code) => {
+      const idx = codeBlocks.length;
+      codeBlocks.push({ lang: (lang || "code").trim(), code: code.replace(/\n$/, "") });
+      return `\n\x00CB${idx}\x00\n`;
+    });
+    withPlaceholders = withPlaceholders.replace(/```([a-zA-Z0-9_+-]*)[ \t]*\n([\s\S]+)$/, (_, lang, code) => {
+      const idx = codeBlocks.length;
+      codeBlocks.push({ lang: (lang || "code").trim(), code: code.replace(/\n$/, "") });
+      return `\n\x00CB${idx}\x00\n`;
+    });
+
+    const lines = withPlaceholders.split("\n");
+    const out = [];
+    let i = 0;
+
+    const isTableSep = (line) => /^\s*\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/.test(line);
+    const splitTableRow = (line) => line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim());
+
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+
+      if (!trimmed) { i++; continue; }
+
+      // Code block placeholder
+      const cbMatch = trimmed.match(/^\x00CB(\d+)\x00$/);
+      if (cbMatch) {
+        const cb = codeBlocks[Number(cbMatch[1])];
+        const copyId = registerCopy(cb.code);
+        out.push(
+          `<div class="md-code-block">` +
+            `<div class="md-code-head"><span>${esc(cb.lang)}</span><button type="button" class="md-code-copy" data-copy-id="${copyId}">复制</button></div>` +
+            `<pre><code>${esc(cb.code)}</code></pre>` +
+          `</div>`
+        );
+        i++;
+        continue;
+      }
+
+      // Horizontal rule
+      if (/^([-*_])\1{2,}\s*$/.test(trimmed)) {
+        out.push("<hr />");
+        i++;
+        continue;
+      }
+
+      // Headings h1-h6
+      const hMatch = trimmed.match(/^(#{1,6})\s+(.+)$/);
+      if (hMatch) {
+        const lvl = hMatch[1].length;
+        out.push(`<h${lvl}>${renderInlineMd(hMatch[2].replace(/\s+#+$/, ""))}</h${lvl}>`);
+        i++;
+        continue;
+      }
+
+      // Blockquote
+      if (/^>\s?/.test(trimmed)) {
+        const bqLines = [];
+        while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
+          bqLines.push(lines[i].trim().replace(/^>\s?/, ""));
+          i++;
+        }
+        out.push(`<blockquote>${bqLines.map(l => l ? renderInlineMd(l) : "").join("<br />")}</blockquote>`);
+        continue;
+      }
+
+      // Markdown Table
+      if (trimmed.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+        const headers = splitTableRow(lines[i]);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].trim().includes("|") && !/^\s*$/.test(lines[i])) {
+          rows.push(splitTableRow(lines[i]));
+          i++;
+        }
+        out.push(
+          `<div class="md-table-wrap"><table><thead><tr>${headers.map(h => `<th>${renderInlineMd(h)}</th>`).join("")}</tr></thead>` +
+          `<tbody>${rows.map(r => `<tr>${headers.map((_, ci) => `<td>${renderInlineMd(r[ci] || "")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`
+        );
+        continue;
+      }
+
+      // Lists (unordered, ordered, task checkboxes, nested indentation)
+      if (/^(\s*)([-*+]|\d+\.)\s+/.test(line)) {
+        const parseList = (startIdx) => {
+          const firstMatch = lines[startIdx].match(/^(\s*)([-*+]|\d+\.)\s+(.*)$/);
+          const baseIndent = firstMatch[1].length;
+          const ordered = /^\d+\.$/.test(firstMatch[2]);
+          const tag = ordered ? "ol" : "ul";
+          const items = [];
+          let j = startIdx;
+
+          while (j < lines.length) {
+            if (!lines[j].trim()) {
+              // Allow a single blank line between list items of the same list
+              if (j + 1 < lines.length && /^(\s*)([-*+]|\d+\.)\s+/.test(lines[j + 1])) {
+                const nm = lines[j + 1].match(/^(\s*)([-*+]|\d+\.)\s+/);
+                if (nm[1].length >= baseIndent && ordered === /^\d+\.$/.test(nm[2])) {
+                  j++;
+                  continue;
+                }
+              }
+              break;
+            }
+            const m = lines[j].match(/^(\s*)([-*+]|\d+\.)\s+(.*)$/);
+            if (!m) {
+              if (lines[j].search(/\S/) > baseIndent && items.length > 0) {
+                items[items.length - 1].html += `<br />${renderInlineMd(lines[j].trim())}`;
+                j++;
+                continue;
+              }
+              break;
+            }
+            const indent = m[1].length;
+            if (indent < baseIndent) break;
+            if (indent > baseIndent) {
+              const sub = parseList(j);
+              if (items.length > 0) items[items.length - 1].html += sub.html;
+              else items.push({ task: false, html: sub.html });
+              j = sub.nextIdx;
+              continue;
+            }
+            const isSameKind = ordered === /^\d+\.$/.test(m[2]);
+            if (!isSameKind) break;
+            const taskMatch = !ordered ? m[3].match(/^\[([ xX])\]\s+(.*)$/) : null;
+            if (taskMatch) {
+              const checked = taskMatch[1].toLowerCase() === "x";
+              items.push({
+                task: true,
+                html: `<span class="md-task-box ${checked ? "done" : ""}">${checked ? "✓" : ""}</span><span>${renderInlineMd(taskMatch[2])}</span>`,
+              });
+            } else {
+              items.push({ task: false, html: renderInlineMd(m[3]) });
+            }
+            j++;
+          }
+          const liHtml = items.map(it => it.task ? `<li class="md-task">${it.html}</li>` : `<li>${it.html}</li>`).join("");
+          return { html: `<${tag}>${liHtml}</${tag}>`, nextIdx: j };
+        };
+        const res = parseList(i);
+        out.push(res.html);
+        i = res.nextIdx;
+        continue;
+      }
+
+      // Regular paragraph
+      const para = [];
+      while (i < lines.length) {
+        const cur = lines[i];
+        const t = cur.trim();
+        if (!t || /^\x00CB\d+\x00$/.test(t) || /^(#{1,6})\s+/.test(t) || /^>\s?/.test(t) || /^([-*_])\1{2,}\s*$/.test(t) || /^(\s*)([-*+]|\d+\.)\s+/.test(cur)) {
+          break;
+        }
+        if (t.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) break;
+        para.push(renderInlineMd(t));
+        i++;
+      }
+      if (para.length > 0) out.push(`<p>${para.join("<br />")}</p>`);
+    }
+
+    return `<div class="md-prose">${out.join("")}</div>`;
   }
 
   function fmtTime(ts) {
@@ -74,12 +299,25 @@
     return (n / (1024 * 1024)).toFixed(2) + " MB";
   }
 
+  function fmtTokens(n) {
+    const num = Number(n || 0);
+    if (num >= 1e6) {
+      const v = num / 1e6;
+      return (Number.isInteger(v) ? v.toFixed(0) : v.toFixed(v >= 10 ? 1 : 2).replace(/\.?0+$/, "")) + "M";
+    }
+    if (num >= 1e3) {
+      const v = num / 1e3;
+      return (Number.isInteger(v) ? v.toFixed(0) : v.toFixed(1).replace(/\.0$/, "")) + "K";
+    }
+    return String(num);
+  }
+
   function toast(msg, kind = "ok") {
     const el = document.createElement("div");
     el.className = "toast " + kind;
     el.textContent = msg;
     $("#toast-container").appendChild(el);
-    setTimeout(() => el.remove(), 3400);
+    setTimeout(() => el.remove(), 3200);
   }
 
   async function api(path, opts = {}) {
@@ -127,16 +365,21 @@
   }
 
   function permLabel(id) {
+    if (id === "tasks:submit") return "提交结果";
     return PERMISSIONS.find(p => p.id === id)?.label || id;
   }
 
   function quotaBar(label, pct, used, limit) {
     const p = Math.max(0, Math.min(100, Number(pct ?? 100)));
     const cls = p <= 10 ? "danger" : p <= 30 ? "warn" : "";
-    const right = limit > 0 ? `${p}% · ${(limit - used).toLocaleString()}/${limit.toLocaleString()}` : `${p}%`;
+    const rem = Math.max(0, Number(limit || 0) - Number(used || 0));
+    const exactTip = limit > 0 ? `剩余 ${rem.toLocaleString()} / 总额 ${Number(limit).toLocaleString()}` : `${p}%`;
+    const rightHtml = limit > 0
+      ? `<span class="quota-val" title="${esc(exactTip)}"><strong>${p}%</strong> · ${fmtTokens(rem)} / ${fmtTokens(limit)}</span>`
+      : `<span class="quota-val"><strong>${p}%</strong></span>`;
     return `
       <div class="quota-block">
-        <div class="quota-row"><span>${esc(label)}</span><span>${esc(right)}</span></div>
+        <div class="quota-row"><span>${esc(label)}</span>${rightHtml}</div>
         <div class="progress"><div class="progress-fill ${cls}" style="width:${p}%"></div></div>
       </div>
     `;
@@ -147,7 +390,7 @@
   }
 
   // =========================================================================
-  // Polling (Overview / Tasks + Browser Login Capture)
+  // Polling
   // =========================================================================
   function startAutoPoll() {
     stopAutoPoll();
@@ -185,7 +428,7 @@
         state.browserStatus = st;
         if (st.status === "completed") {
           stopBrowserPoll();
-          toast(`已自动接入账号：${st.account_alias}`);
+          toast(`已自动接入：${st.account_alias}`);
           if (onCompleted) onCompleted(st);
           else {
             closeModal();
@@ -235,9 +478,9 @@
 
   async function navigate(view, id = null) {
     state.drawerOpen = false;
-    if (state.view === "onboarding" && view !== "onboarding") {
-      stopBrowserPoll();
-    }
+    if (state.view === "onboarding" && view !== "onboarding") stopBrowserPoll();
+    if (view === "task") state.taskResultRaw = false;
+    if (view === "project" && (state.view !== "project" || state.viewId !== id)) state.projectTab = "chat";
     state.view = view;
     state.viewId = id;
     render();
@@ -279,6 +522,10 @@
         if (bs.active) startBrowserPoll();
       }
       render();
+      if (view === "project" && state.projectTab === "chat") {
+        const stream = $("#chat-stream");
+        if (stream) stream.scrollTop = stream.scrollHeight;
+      }
     } catch (e) {
       toast(e.message, "err");
     }
@@ -383,7 +630,7 @@
           <span>账号 (${state.accounts.length})</span>
           <button class="nav-section-btn" data-nav="onboarding" title="接入账号">${ICONS.plus}</button>
         </div>
-        ${accItems || `<div class="muted" style="padding:4px 9px;font-size:12px;">暂无账号</div>`}
+        ${accItems || `<div class="muted" style="padding:4px 10px;font-size:12px;">暂无账号</div>`}
 
         <div class="nav-section"><span>系统</span></div>
         ${nav("onboarding", ICONS.globe, "接入账号")}
@@ -415,16 +662,19 @@
         </div>`
       : `<div class="grid-3">${accounts.map(a => `
           <div class="card clickable ${a.status === "expired" || a.status === "error" ? "expired-card" : ""}" data-open-account="${esc(a.id)}">
-            <div class="card-header" style="margin-bottom:8px;">
-              <div>
-                <div style="font-size:15.5px;font-weight:600;">${esc(a.alias)}</div>
-                <div class="muted" style="font-size:12px;">${esc(a.email || "—")}</div>
+            <div class="card-header" style="margin-bottom:10px;">
+              <div class="flex-gap" style="gap:10px;min-width:0;">
+                <div class="acc-avatar">${esc((a.alias || "H").slice(0, 1))}</div>
+                <div style="min-width:0;">
+                  <div style="font-size:14.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(a.alias)}</div>
+                  <div class="muted" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(a.email || "—")}</div>
+                </div>
               </div>
               ${statusBadge(a.enabled ? a.status : "disabled")}
             </div>
 
-            ${a.description ? `<div class="subtext" style="font-size:12.5px;margin-bottom:8px;">${esc(a.description)}</div>` : ""}
-            ${(a.specialty || []).length ? `<div class="flex-gap" style="gap:5px;margin-bottom:8px;">${a.specialty.map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}
+            ${a.description ? `<div class="subtext" style="font-size:12.5px;margin-bottom:9px;line-height:1.5;">${esc(a.description)}</div>` : ""}
+            ${(a.specialty || []).length ? `<div class="flex-gap" style="gap:5px;margin-bottom:10px;">${a.specialty.map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}
 
             <div class="flex-between muted" style="font-size:12px;">
               <span>${esc(a.plan_name || "—")} · ${a.project_count || 0} 项目</span>
@@ -484,7 +734,7 @@
 
   function renderTasksTable(tasks) {
     if (!tasks || tasks.length === 0) {
-      return `<div class="muted" style="text-align:center;padding:28px 0;">暂无调用记录</div>`;
+      return `<div class="muted" style="text-align:center;padding:32px 0;">暂无调用记录</div>`;
     }
     return `
       <div class="table-wrap">
@@ -524,14 +774,17 @@
     return `
       <div class="card ${a.status === "expired" ? "expired-card" : ""}">
         <div class="flex-between">
-          <div>
-            <div class="flex-gap">
-              <strong style="font-size:17px;">${esc(a.alias)}</strong>
-              ${statusBadge(a.enabled ? a.status : "disabled")}
-              <span class="badge badge-neutral">${esc(a.plan_name || "—")}</span>
+          <div class="flex-gap" style="gap:12px;">
+            <div class="acc-avatar" style="width:42px;height:42px;font-size:15.5px;">${esc((a.alias || "H").slice(0, 1))}</div>
+            <div>
+              <div class="flex-gap">
+                <strong style="font-size:16.5px;">${esc(a.alias)}</strong>
+                ${statusBadge(a.enabled ? a.status : "disabled")}
+                <span class="badge badge-neutral">${esc(a.plan_name || "—")}</span>
+              </div>
+              <div class="muted" style="font-size:12.5px;margin-top:3px;">${esc(a.email || "—")} · 保活 ${fmtTime(a.last_keepalive_at)}</div>
+              ${a.status_message && a.status !== "healthy" ? `<div style="color:var(--err);margin-top:4px;font-size:12.5px;">${esc(a.status_message)}</div>` : ""}
             </div>
-            <div class="muted mt-8" style="font-size:12.5px;">${esc(a.email || "—")} · 保活 ${fmtTime(a.last_keepalive_at)}</div>
-            ${a.status_message && a.status !== "healthy" ? `<div style="color:var(--err);margin-top:6px;font-size:12.5px;">${esc(a.status_message)}</div>` : ""}
           </div>
           <div class="flex-gap">
             <button class="btn btn-sm" data-browser-relogin="${esc(a.id)}" data-alias="${esc(a.alias)}">${ICONS.globe}网页重登</button>
@@ -559,16 +812,16 @@
             <input type="text" id="acc-alias-input" value="${esc(a.alias)}" />
           </div>
           <div class="form-group">
-            <label>能力标签（输入后回车添加）</label>
+            <label>能力标签（回车添加）</label>
             <div class="tag-input-wrap" id="acc-tags-box">
               ${state.accountEditTags.map(t => `<span class="tag">${esc(t)}<button type="button" class="tag-remove" data-rm-acctag="${esc(t)}">×</button></span>`).join("")}
-              <input type="text" id="acc-tag-new" placeholder="例如：生图、coding、审阅、创意、搜集..." />
+              <input type="text" id="acc-tag-new" placeholder="生图、coding、审阅、创意、搜集..." />
             </div>
           </div>
         </div>
         <div class="form-group" style="margin-bottom:0;">
           <label>用途说明</label>
-          <textarea id="acc-desc-input" rows="2" style="min-height:64px;" placeholder="描述这个账号适合处理什么类型的任务，Agent 调度时会直接读取">${esc(a.description || "")}</textarea>
+          <textarea id="acc-desc-input" rows="2" style="min-height:64px;" placeholder="描述这个账号适合处理什么任务，Agent 调度时会直接读取">${esc(a.description || "")}</textarea>
         </div>
       </div>
 
@@ -580,7 +833,7 @@
               <strong>${esc(mainChat.title)}</strong>
               <span class="muted mono" style="font-size:12px;">${esc(mainChat.hark_conversation_id)}</span>
             </div>
-            <span class="muted" style="font-size:12.5px;">查看 →</span>
+            <span class="muted" style="font-size:12.5px;">进入对话 →</span>
           </div>
         </div>
       ` : ""}
@@ -631,63 +884,133 @@
     const tasks = d.tasks || [];
     const files = d.files || [];
 
-    let historyHtml = `<div class="muted">加载会话中...</div>`;
-    if (state.projectHistory) {
-      if (state.projectHistory.error) historyHtml = `<div style="color:var(--err);">${esc(state.projectHistory.error)}</div>`;
-      else if (state.projectHistory.length === 0) historyHtml = `<div class="muted">暂无消息</div>`;
-      else {
-        historyHtml = state.projectHistory.map(m => `
-          <div class="chat-msg ${m.role === "user" ? "user" : "assistant"}">
-            <div class="chat-meta">${esc(m.role)} · ${fmtTime(m.timestamp)}</div>
-            <div>${esc(m.content || (m.attachments?.length ? "[附件]" : ""))}</div>
+    const toolbar = `
+      <div class="project-toolbar">
+        <div class="project-toolbar-left">
+          <button class="btn btn-sm" data-open-account="${esc(p.account_id)}">${ICONS.back}${esc(p.account_alias)}</button>
+          <div class="seg-tabs">
+            <button class="seg-tab ${state.projectTab === "chat" ? "active" : ""}" data-proj-tab="chat">对话</button>
+            <button class="seg-tab ${state.projectTab === "tasks" ? "active" : ""}" data-proj-tab="tasks">任务 (${tasks.length})</button>
+            <button class="seg-tab ${state.projectTab === "files" ? "active" : ""}" data-proj-tab="files">文件 (${files.length})</button>
           </div>
-        `).join("");
-      }
-    }
-
-    return `
-      <div class="flex-between mb-12">
-        <button class="btn btn-sm" data-open-account="${esc(p.account_id)}">${ICONS.back}${esc(p.account_alias)}</button>
+        </div>
         <div class="flex-gap">
           ${p.kind !== "main" ? `<button class="btn btn-sm" data-edit-tags="${esc(p.id)}" data-title="${esc(p.title)}" data-current-tags="${esc((p.role_tags||[]).join(","))}">标签</button>` : ""}
-          ${p.kind !== "main" ? `<button class="btn btn-sm" id="btn-rotate-project">轮换新项目</button>` : ""}
-          ${p.kind !== "main" ? `<button class="btn btn-danger btn-sm" id="btn-archive-project">${p.archived ? "取消归档" : "归档"}</button>` : ""}
+          ${p.kind !== "main" ? `<button class="btn btn-sm" id="btn-rotate-project">轮换</button>` : ""}
+          ${p.kind !== "main" ? `<button class="btn btn-danger btn-sm" id="btn-archive-project">${p.archived ? "恢复" : "归档"}</button>` : ""}
         </div>
       </div>
+    `;
 
-      <div class="card">
-        <div class="card-header">
-          <h3 class="card-title">会话历史</h3>
-          <button class="btn btn-sm" id="btn-refresh-history">${ICONS.refresh}刷新</button>
-        </div>
-        <div class="chat-log">${historyHtml}</div>
-        <form id="manual-msg-form" class="flex-gap">
-          <input type="text" id="manual-msg-input" placeholder="发送消息..." style="flex:1;" />
-          <button type="submit" class="btn btn-primary">发送</button>
-        </form>
-      </div>
-
-      <div class="grid-2">
+    if (state.projectTab === "tasks") {
+      return `
+        ${toolbar}
         <div class="card">
-          <h3 class="card-title mb-12">任务 (${tasks.length})</h3>
-          ${tasks.length === 0 ? `<div class="muted">暂无</div>` :
+          <div class="card-header">
+            <h3 class="card-title">关联任务 (${tasks.length})</h3>
+          </div>
+          ${tasks.length === 0 ? `<div class="muted" style="text-align:center;padding:28px 0;">暂无任务记录</div>` :
             `<div class="table-wrap"><table>
               <thead><tr><th>任务</th><th>状态</th><th>时间</th></tr></thead>
-              <tbody>${tasks.map(t => `<tr class="clickable-row" data-open-task="${esc(t.id)}"><td>${esc(t.title)}</td><td>${statusBadge(t.status)}</td><td class="muted">${fmtTime(t.created_at)}</td></tr>`).join("")}</tbody>
+              <tbody>${tasks.map(t => `<tr class="clickable-row" data-open-task="${esc(t.id)}"><td><div style="font-weight:550;">${esc(t.title)}</div><div class="muted mono" style="font-size:11.5px;">${esc(t.id)}</div></td><td>${statusBadge(t.status)}</td><td class="muted">${fmtTime(t.created_at)}</td></tr>`).join("")}</tbody>
             </table></div>`}
         </div>
+      `;
+    }
+
+    if (state.projectTab === "files") {
+      return `
+        ${toolbar}
         <div class="card">
-          <h3 class="card-title mb-12">文件 (${files.length})</h3>
-          ${files.length === 0 ? `<div class="muted">暂无</div>` :
+          <div class="card-header">
+            <h3 class="card-title">产出文件 (${files.length})</h3>
+          </div>
+          ${files.length === 0 ? `<div class="muted" style="text-align:center;padding:28px 0;">暂无产出文件</div>` :
             files.map(f => `
-              <div class="flex-between" style="padding:8px 0;border-bottom:1px solid var(--border);">
+              <div class="flex-between" style="padding:11px 0;border-bottom:1px solid var(--border);">
                 <div>
-                  <div style="font-weight:500;">${esc(f.original_name)}</div>
+                  <div style="font-weight:550;">${esc(f.original_name)}</div>
                   <div class="muted" style="font-size:12px;">${fmtBytes(f.size_bytes)} · ${fmtTime(f.created_at)}</div>
                 </div>
                 <a class="btn btn-sm" href="${esc(f.download_url)}" target="_blank">下载</a>
               </div>
             `).join("")}
+        </div>
+      `;
+    }
+
+    // Chat tab
+    let historyHtml = `<div class="muted" style="text-align:center;padding:56px 0;">加载对话中...</div>`;
+    if (state.projectHistory) {
+      if (state.projectHistory.error) {
+        historyHtml = `<div class="banner banner-err">${esc(state.projectHistory.error)}</div>`;
+      } else {
+        const msgs = state.projectHistory.filter(m => (m.content && m.content.trim()) || (m.attachments && m.attachments.length > 0));
+        if (msgs.length === 0) {
+          historyHtml = `<div class="muted" style="text-align:center;padding:64px 0;">暂无对话消息</div>`;
+        } else {
+          historyHtml = msgs.map(m => {
+            const isUser = m.role === "user";
+            const attHtml = (m.attachments || []).length
+              ? `<div class="flex-gap mt-8">${m.attachments.map(att => `<span class="att-chip">${ICONS.file}${esc(att.name || att.media_type)}</span>`).join("")}</div>`
+              : "";
+            if (isUser) {
+              return `
+                <div class="msg-row user">
+                  <div class="msg-bubble-user">
+                    ${renderMarkdown(m.content || "")}
+                    ${attHtml}
+                  </div>
+                  <div class="msg-user-time">${fmtTime(m.timestamp)}</div>
+                </div>
+              `;
+            }
+            const copyId = registerCopy(m.content || "");
+            return `
+              <div class="msg-row assistant">
+                <div class="msg-avatar">H</div>
+                <div class="msg-assistant-wrap">
+                  <div class="msg-assistant-head">
+                    <div class="msg-assistant-meta">
+                      <strong>Hark</strong>
+                      ${m.is_streaming ? `<span class="streaming-pill">生成中</span>` : `<span>${fmtTime(m.timestamp)}</span>`}
+                    </div>
+                    <button type="button" class="msg-copy-btn" data-copy-id="${copyId}">${ICONS.copy}复制</button>
+                  </div>
+                  ${renderMarkdown(m.content || "")}
+                  ${attHtml}
+                </div>
+              </div>
+            `;
+          }).join("");
+        }
+      }
+    }
+
+    return `
+      ${toolbar}
+      <div class="chat-shell">
+        <div class="chat-header">
+          <div class="chat-header-title">
+            <strong>${esc(p.title)}</strong>
+            ${p.kind === "main" ? `<span class="badge badge-neutral">主聊天</span>` : ""}
+            ${(p.role_tags || []).map(t => `<span class="tag">${esc(t)}</span>`).join("")}
+          </div>
+          <button class="btn btn-ghost btn-sm" id="btn-refresh-history">${ICONS.refresh}刷新</button>
+        </div>
+
+        <div class="chat-stream" id="chat-stream">
+          <div class="chat-column">${historyHtml}</div>
+        </div>
+
+        <div class="chat-composer-area">
+          <form id="manual-msg-form" class="chat-composer">
+            <textarea id="manual-msg-input" rows="1" placeholder="给 Hark 发消息..."></textarea>
+            <div class="chat-composer-foot">
+              <span class="chat-composer-hint">Enter 发送 · Shift+Enter 换行</span>
+              <button type="submit" class="chat-send-btn" id="btn-send-msg" title="发送">${ICONS.arrowUp}</button>
+            </div>
+          </form>
         </div>
       </div>
     `;
@@ -699,6 +1022,8 @@
     const t = d.task;
     const events = d.events || [];
     const files = d.files || [];
+    const resultBody = t.result_text || t.result_summary || "";
+    const resultCopyId = resultBody ? registerCopy(resultBody) : -1;
 
     return `
       <div class="flex-between mb-12">
@@ -711,7 +1036,7 @@
 
       <div class="card">
         <div class="flex-gap">
-          <strong style="font-size:16px;">${esc(t.title)}</strong>
+          <strong style="font-size:17px;letter-spacing:-0.02em;">${esc(t.title)}</strong>
           ${statusBadge(t.status)}
         </div>
         <div class="muted mt-8" style="font-size:12.5px;">
@@ -723,8 +1048,8 @@
 
       ${t.status === "awaiting_clarification" ? `
         <div class="banner banner-warn">
-          <div style="font-weight:600;color:var(--warn);margin-bottom:6px;">等待澄清</div>
-          <div style="white-space:pre-wrap;margin-bottom:12px;">${esc(t.clarification_question)}</div>
+          <div style="font-weight:600;color:var(--warn);margin-bottom:8px;">等待澄清</div>
+          <div class="mb-12">${renderMarkdown(t.clarification_question)}</div>
           <form id="clarify-form" class="flex-gap">
             <input type="text" id="clarify-input" required placeholder="输入答复..." style="flex:1;" />
             <button type="submit" class="btn btn-primary">回复</button>
@@ -732,25 +1057,40 @@
         </div>
       ` : ""}
 
-      <div class="grid-2">
-        <div class="card">
-          <h3 class="card-title mb-12">简报</h3>
-          <div class="code-box">${esc(t.brief)}</div>
-          ${t.result_text || t.result_summary ? `
-            <h3 class="card-title mt-16 mb-12">结果</h3>
-            <div class="code-box">${esc(t.result_text || t.result_summary)}</div>
-          ` : ""}
-          ${files.length ? `
-            <h3 class="card-title mt-16 mb-12">文件 (${files.length})</h3>
-            ${files.map(f => `
-              <div class="flex-between" style="padding:8px 0;border-bottom:1px solid var(--border);">
-                <span>${esc(f.original_name)} <span class="muted">(${fmtBytes(f.size_bytes)})</span></span>
-                <a class="btn btn-sm" href="${esc(f.download_url)}" target="_blank">下载</a>
+      <div class="grid-2" style="grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr);">
+        <div>
+          ${resultBody ? `
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">返回结果</h3>
+                <div class="flex-gap">
+                  <div class="seg-tabs">
+                    <button type="button" class="seg-tab ${!state.taskResultRaw ? "active" : ""}" data-result-mode="md">阅读</button>
+                    <button type="button" class="seg-tab ${state.taskResultRaw ? "active" : ""}" data-result-mode="raw">源码</button>
+                  </div>
+                  <button type="button" class="btn btn-ghost btn-sm" data-copy-id="${resultCopyId}">${ICONS.copy}复制</button>
+                </div>
               </div>
-            `).join("")}
+              ${state.taskResultRaw ? `<div class="code-box">${esc(resultBody)}</div>` : renderMarkdown(resultBody)}
+            </div>
           ` : ""}
+
+          <div class="card">
+            <h3 class="card-title mb-12">任务简报</h3>
+            ${renderMarkdown(t.brief)}
+            ${files.length ? `
+              <h3 class="card-title mt-16 mb-12">文件 (${files.length})</h3>
+              ${files.map(f => `
+                <div class="flex-between" style="padding:8px 0;border-bottom:1px solid var(--border);">
+                  <span>${esc(f.original_name)} <span class="muted">(${fmtBytes(f.size_bytes)})</span></span>
+                  <a class="btn btn-sm" href="${esc(f.download_url)}" target="_blank">下载</a>
+                </div>
+              `).join("")}
+            ` : ""}
+          </div>
         </div>
-        <div class="card">
+
+        <div class="card" style="align-self:start;">
           <h3 class="card-title mb-12">时间线</h3>
           <div class="timeline">
             ${events.map(ev => `
@@ -783,7 +1123,7 @@
             <div class="vnc-shell">
               <div class="vnc-bar">
                 <form id="vnc-paste-form" class="flex-gap" style="flex:1;min-width:220px;">
-                  <input type="text" id="vnc-paste-input" placeholder="先点画面输入框，再把邮箱/密码/验证码贴这里填入" style="height:28px;font-size:12.5px;flex:1;max-width:360px;" />
+                  <input type="text" id="vnc-paste-input" placeholder="先点画面输入框，再把邮箱/密码/验证码贴这里填入" style="height:29px;font-size:12.5px;flex:1;max-width:360px;" />
                   <button type="submit" class="btn btn-sm">填入</button>
                   <button type="button" class="btn btn-sm" id="btn-vnc-clip">读取剪贴板填入</button>
                 </form>
@@ -850,6 +1190,9 @@
   function renderKeys() {
     const mcpURL = `${currentOrigin()}/mcp`;
     const apiURL = `${currentOrigin()}/api`;
+    const mcpCopyId = registerCopy(mcpURL);
+    const apiCopyId = registerCopy(apiURL);
+    const newKeyCopyId = state.lastCreatedKey ? registerCopy(state.lastCreatedKey.plaintext) : -1;
     const accName = (id) => {
       if (!id) return "不限";
       return state.accounts.find(a => a.id === id)?.alias || id;
@@ -859,13 +1202,13 @@
       <div class="endpoint-strip">
         <div class="endpoint-pill">
           <span class="muted">MCP</span>
-          <code id="ep-mcp">${esc(mcpURL)}</code>
-          <button class="btn btn-ghost btn-sm" data-copy-text="${esc(mcpURL)}">${ICONS.copy}</button>
+          <code>${esc(mcpURL)}</code>
+          <button class="btn btn-ghost btn-sm" data-copy-id="${mcpCopyId}">${ICONS.copy}</button>
         </div>
         <div class="endpoint-pill">
           <span class="muted">REST</span>
-          <code id="ep-api">${esc(apiURL)}</code>
-          <button class="btn btn-ghost btn-sm" data-copy-text="${esc(apiURL)}">${ICONS.copy}</button>
+          <code>${esc(apiURL)}</code>
+          <button class="btn btn-ghost btn-sm" data-copy-id="${apiCopyId}">${ICONS.copy}</button>
         </div>
       </div>
 
@@ -873,7 +1216,7 @@
         <div class="banner banner-ok">
           <div class="flex-between">
             <strong>新密钥（仅显示本次）</strong>
-            <button class="btn btn-sm" data-copy-text="${esc(state.lastCreatedKey.plaintext)}">${ICONS.copy}复制</button>
+            <button class="btn btn-sm" data-copy-id="${newKeyCopyId}">${ICONS.copy}复制</button>
           </div>
           <div class="code-box mt-8">${esc(state.lastCreatedKey.plaintext)}</div>
         </div>
@@ -884,7 +1227,6 @@
           <h2 class="card-title">新建密钥</h2>
           <div class="flex-gap">
             <button type="button" class="btn btn-ghost btn-sm" data-perm-preset="all">全选</button>
-            <button type="button" class="btn btn-ghost btn-sm" data-perm-preset="agent">常用 Agent</button>
             <button type="button" class="btn btn-ghost btn-sm" data-perm-preset="readonly">仅只读</button>
           </div>
         </div>
@@ -892,7 +1234,7 @@
           <div class="form-row">
             <div class="form-group">
               <label>名称</label>
-              <input type="text" id="key-name" required placeholder="例如：本地 Agent / 主 Hark" />
+              <input type="text" id="key-name" required placeholder="例如：本地 Agent / Claude" />
             </div>
             <div class="form-group">
               <label>限定账号（可选）</label>
@@ -1089,7 +1431,7 @@
         <div class="vnc-shell">
           <div class="vnc-bar">
             <form id="modal-vnc-paste-form" class="flex-gap" style="flex:1;min-width:220px;">
-              <input type="text" id="modal-vnc-paste-input" placeholder="先点画面输入框，再把邮箱/密码/验证码贴这里填入" style="height:28px;font-size:12.5px;flex:1;max-width:360px;" />
+              <input type="text" id="modal-vnc-paste-input" placeholder="先点画面输入框，再把邮箱/密码/验证码贴这里填入" style="height:29px;font-size:12.5px;flex:1;max-width:360px;" />
               <button type="submit" class="btn btn-sm">填入</button>
               <button type="button" class="btn btn-sm" id="modal-vnc-clip">读取剪贴板填入</button>
             </form>
@@ -1097,27 +1439,24 @@
           <iframe class="vnc-frame" src="${esc(st.vnc_url)}" allow="clipboard-read; clipboard-write"></iframe>
         </div>
       `, () => {
-        const bindModalPaste = () => {
-          $("#modal-vnc-paste-form").onsubmit = async (e) => {
-            e.preventDefault();
-            const inp = $("#modal-vnc-paste-input");
-            if (!inp.value) return;
-            try {
-              await api("/panel/api/browser-login/type", { method: "POST", body: { text: inp.value } });
-              inp.value = "";
-              toast("已填入");
-            } catch (err) { toast(err.message, "err"); }
-          };
-          $("#modal-vnc-clip").onclick = async () => {
-            try {
-              const text = await navigator.clipboard.readText();
-              if (!text) { toast("剪贴板为空", "err"); return; }
-              await api("/panel/api/browser-login/type", { method: "POST", body: { text } });
-              toast("已填入");
-            } catch (err) { toast("请粘贴到左侧输入框点击填入", "err"); }
-          };
+        $("#modal-vnc-paste-form").onsubmit = async (e) => {
+          e.preventDefault();
+          const inp = $("#modal-vnc-paste-input");
+          if (!inp.value) return;
+          try {
+            await api("/panel/api/browser-login/type", { method: "POST", body: { text: inp.value } });
+            inp.value = "";
+            toast("已填入");
+          } catch (err) { toast(err.message, "err"); }
         };
-        bindModalPaste();
+        $("#modal-vnc-clip").onclick = async () => {
+          try {
+            const text = await navigator.clipboard.readText();
+            if (!text) { toast("剪贴板为空", "err"); return; }
+            await api("/panel/api/browser-login/type", { method: "POST", body: { text } });
+            toast("已填入");
+          } catch { toast("请粘贴到左侧输入框点击填入", "err"); }
+        };
         $("#modal-vnc-close").onclick = async () => {
           stopBrowserPoll();
           await api("/panel/api/browser-login/stop", { method: "POST" }).catch(() => {});
@@ -1128,9 +1467,7 @@
           navigate("account", done.account_id || accountId);
         });
       }, true);
-    } catch (err) {
-      toast(err.message, "err");
-    }
+    } catch (err) { toast(err.message, "err"); }
   }
 
   function openCookieReloginModal(accountId, alias) {
@@ -1178,9 +1515,9 @@
       });
       const inp = $("#m-tag-new");
       inp.onkeydown = (e) => {
-        if (e.key === "Enter" || e.key === ",") {
+        if (e.key === "Enter" || e.key === "," || e.key === "，") {
           e.preventDefault();
-          const v = inp.value.trim().replace(/,$/, "");
+          const v = inp.value.trim().replace(/[,，]$/, "");
           if (v && !tags.includes(v)) tags.push(v);
           renderTagsBox();
           $("#m-tag-new")?.focus();
@@ -1300,6 +1637,7 @@
   // Main Render & Bindings
   // =========================================================================
   function render() {
+    copyStore = [];
     const root = $("#app");
     if (!state.initialized) {
       root.innerHTML = renderSetup();
@@ -1345,6 +1683,7 @@
     else if (state.view === "keys") bodyHtml = renderKeys();
     else if (state.view === "settings") bodyHtml = renderSettings();
 
+    const isChatPage = state.view === "project" && state.projectTab === "chat";
     root.innerHTML = `
       <div class="shell">
         ${renderSidebar()}
@@ -1356,7 +1695,7 @@
             </div>
             <button class="btn btn-sm" id="btn-refresh">${ICONS.refresh}刷新</button>
           </header>
-          <main class="content">${bodyHtml}</main>
+          <main class="content ${isChatPage ? "content-chat" : ""}">${bodyHtml}</main>
         </div>
       </div>
     `;
@@ -1386,10 +1725,15 @@
     document.querySelectorAll("[data-open-task]").forEach(el => {
       el.onclick = () => navigate("task", el.dataset.openTask);
     });
-    document.querySelectorAll("[data-copy-text]").forEach(btn => {
-      btn.onclick = () => {
-        navigator.clipboard?.writeText(btn.dataset.copyText);
-        toast("已复制");
+    document.querySelectorAll("[data-copy-id]").forEach(btn => {
+      btn.onclick = async () => {
+        const text = copyStore[Number(btn.dataset.copyId)] ?? "";
+        try {
+          await navigator.clipboard?.writeText(text);
+          toast("已复制");
+        } catch {
+          toast("复制失败", "err");
+        }
       };
     });
 
@@ -1406,7 +1750,6 @@
       btn.onclick = () => { state.taskFilter = btn.dataset.taskFilter; navigate("tasks"); };
     });
 
-    // Browser relogin trigger
     document.querySelectorAll("[data-browser-relogin]").forEach(btn => {
       btn.onclick = (e) => {
         e.stopPropagation();
@@ -1414,7 +1757,6 @@
       };
     });
 
-    // Sync / Keepalive
     document.querySelectorAll("[data-acc-sync]").forEach(btn => {
       btn.onclick = async (e) => {
         e.stopPropagation();
@@ -1438,7 +1780,6 @@
       };
     });
 
-    // Account profile editor (alias + free custom tags + description)
     if ($("#acc-tag-new")) {
       const inp = $("#acc-tag-new");
       inp.onkeydown = (e) => {
@@ -1476,7 +1817,7 @@
               description: $("#acc-desc-input").value.trim(),
             },
           });
-          toast("账号定位已保存");
+          toast("已保存");
           navigate("account", a.id);
         } catch (err) { toast(err.message, "err"); }
       };
@@ -1516,19 +1857,46 @@
       };
     });
 
-    // Project detail
+    // Project Detail tabs & composer
+    document.querySelectorAll("[data-proj-tab]").forEach(btn => {
+      btn.onclick = () => {
+        state.projectTab = btn.dataset.projTab;
+        render();
+        if (state.projectTab === "chat") {
+          const stream = $("#chat-stream");
+          if (stream) stream.scrollTop = stream.scrollHeight;
+        }
+      };
+    });
     if ($("#btn-refresh-history")) $("#btn-refresh-history").onclick = () => navigate("project", state.viewId);
+    if ($("#manual-msg-input")) {
+      const ta = $("#manual-msg-input");
+      ta.oninput = () => {
+        ta.style.height = "auto";
+        ta.style.height = Math.min(ta.scrollHeight, 150) + "px";
+      };
+      ta.onkeydown = (e) => {
+        if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+          e.preventDefault();
+          $("#manual-msg-form")?.requestSubmit();
+        }
+      };
+    }
     if ($("#manual-msg-form")) {
       $("#manual-msg-form").onsubmit = async (e) => {
         e.preventDefault();
         const inp = $("#manual-msg-input");
-        if (!inp.value.trim()) return;
+        const val = inp.value.trim();
+        if (!val) return;
+        const btn = $("#btn-send-msg");
+        if (btn) btn.disabled = true;
         try {
-          await api(`/panel/api/projects/${encodeURIComponent(state.viewId)}/message`, { method: "POST", body: { message: inp.value.trim() } });
+          await api(`/panel/api/projects/${encodeURIComponent(state.viewId)}/message`, { method: "POST", body: { message: val } });
           inp.value = "";
+          inp.style.height = "auto";
           toast("已发送");
-          setTimeout(() => navigate("project", state.viewId), 1200);
-        } catch (err) { toast(err.message, "err"); }
+          setTimeout(() => navigate("project", state.viewId), 1400);
+        } catch (err) { toast(err.message, "err"); if (btn) btn.disabled = false; }
       };
     }
     if ($("#btn-archive-project")) {
@@ -1544,6 +1912,9 @@
     if ($("#btn-rotate-project")) $("#btn-rotate-project").onclick = () => openRotateModal(state.projectDetail.project);
 
     // Task detail
+    document.querySelectorAll("[data-result-mode]").forEach(btn => {
+      btn.onclick = () => { state.taskResultRaw = btn.dataset.resultMode === "raw"; render(); };
+    });
     if ($("#clarify-form")) {
       $("#clarify-form").onsubmit = async (e) => {
         e.preventDefault();
@@ -1610,7 +1981,7 @@
           if (!text) { toast("剪贴板为空", "err"); return; }
           await api("/panel/api/browser-login/type", { method: "POST", body: { text } });
           toast("已填入");
-        } catch (err) { toast("请粘贴到左侧输入框点击填入", "err"); }
+        } catch { toast("请粘贴到左侧输入框点击填入", "err"); }
       };
     }
     if ($("#btn-stop-browser")) {
@@ -1666,7 +2037,7 @@
       };
     }
 
-    // Keys permissions checkboxes & presets
+    // Keys
     document.querySelectorAll("[data-perm-toggle]").forEach(card => {
       const cb = card.querySelector("input[type=checkbox]");
       cb.onchange = () => {
@@ -1680,7 +2051,6 @@
       btn.onclick = () => {
         const p = btn.dataset.permPreset;
         if (p === "all") state.selectedPerms = new Set(PERMISSIONS.map(x => x.id));
-        else if (p === "agent") state.selectedPerms = new Set(["pool:read", "tasks:dispatch", "projects:create", "files:upload"]);
         else if (p === "readonly") state.selectedPerms = new Set(["pool:read"]);
         render();
       };

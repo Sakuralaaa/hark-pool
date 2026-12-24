@@ -929,16 +929,16 @@ func (s *Scheduler) handleTaskError(ctx context.Context, task *model.Task, err e
 
 func buildTaskPrompt(task *model.Task, fileLinks []string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "[Task ID: %s]\n", task.ID)
-	fmt.Fprintf(&b, "# %s\n\n", task.Title)
-	b.WriteString(task.Brief)
+	title := strings.TrimSpace(task.Title)
+	brief := strings.TrimSpace(task.Brief)
+	if title != "" && title != brief {
+		fmt.Fprintf(&b, "# %s\n\n", title)
+	}
+	b.WriteString(brief)
 	if len(fileLinks) > 0 {
 		b.WriteString("\n\nAttached files:\n")
 		b.WriteString(strings.Join(fileLinks, "\n"))
 	}
-	b.WriteString("\n\n---\nInstructions: Complete this task thoroughly. If you have the pool's submit_result MCP tool connected, you may call submit_result(task_id=\"")
-	b.WriteString(task.ID)
-	b.WriteString("\", summary=...) when finished; otherwise reply clearly with your complete result and any output attachments in this chat.")
 	return b.String()
 }
 
