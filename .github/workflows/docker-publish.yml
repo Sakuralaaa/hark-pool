@@ -57,7 +57,9 @@ jobs:
 
       - name: Prepare platform name
         id: plat
-        run: echo "name=${PLATFORM//\//-}" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "name=${PLATFORM//\//-}" >> "$GITHUB_OUTPUT"
+          echo "image=$(printf '%s/%s' "$REGISTRY" "$IMAGE_NAME" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
         env:
           PLATFORM: ${{ matrix.platform }}
 
@@ -65,7 +67,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ steps.plat.outputs.image }}
 
       - name: Build and push native ${{ matrix.platform }} digest
         id: build
@@ -74,7 +76,7 @@ jobs:
           context: .
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=${{ steps.plat.outputs.image }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=${{ steps.plat.outputs.name }}
           cache-to: type=gha,scope=${{ steps.plat.outputs.name }},mode=max
 
