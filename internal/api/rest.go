@@ -86,6 +86,15 @@ func (h *RESTHandler) handlePoolStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if key := auth.APIKeyFromContext(r.Context()); key != nil && key.BoundAccountID != "" {
+		filtered := make([]model.Account, 0, 1)
+		for _, a := range accounts {
+			if a.ID == key.BoundAccountID {
+				filtered = append(filtered, a)
+			}
+		}
+		accounts = filtered
+	}
 	counts, _ := h.store.CountTasksByStatus(r.Context())
 	cfg, _ := h.store.GetRuntimeSettings(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -102,6 +111,15 @@ func (h *RESTHandler) handleListAccounts(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if key := auth.APIKeyFromContext(r.Context()); key != nil && key.BoundAccountID != "" {
+		filtered := make([]model.Account, 0, 1)
+		for _, a := range accounts {
+			if a.ID == key.BoundAccountID {
+				filtered = append(filtered, a)
+			}
+		}
+		accounts = filtered
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"accounts": accounts})
 }
 
@@ -114,6 +132,10 @@ func (h *RESTHandler) handleListAccountProjects(w http.ResponseWriter, r *http.R
 			return
 		}
 		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if key := auth.APIKeyFromContext(r.Context()); key != nil && key.BoundAccountID != "" && acc.ID != key.BoundAccountID {
+		writeError(w, http.StatusForbidden, "api key is restricted to another account")
 		return
 	}
 	includeArchived := r.URL.Query().Get("include_archived") == "true"
@@ -139,6 +161,17 @@ func (h *RESTHandler) handleCreateProject(w http.ResponseWriter, r *http.Request
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if key := auth.APIKeyFromContext(r.Context()); key != nil && key.BoundAccountID != "" {
+		if strings.TrimSpace(body.Account) == "" {
+			body.Account = key.BoundAccountID
+		} else {
+			acc, err := h.store.GetAccount(r.Context(), body.Account)
+			if err != nil || acc.ID != key.BoundAccountID {
+				writeError(w, http.StatusForbidden, "api key is restricted to another account")
+				return
+			}
+		}
 	}
 	prj, err := h.projects.CreateProject(r.Context(), body.Account, body.Name, body.RoleTags)
 	if err != nil {
@@ -168,8 +201,21 @@ func (h *RESTHandler) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		body.IdempotencyKey = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	}
 	source := model.TaskSourceLocalAPI
-	if key := auth.APIKeyFromContext(r.Context()); key != nil && key.Scope == model.ScopeCommander {
-		source = model.TaskSourceCommanderMCP
+	if key := auth.APIKeyFromContext(r.Context()); key != nil {
+		if key.Scope == model.ScopeCommander {
+			source = model.TaskSourceCommanderMCP
+		}
+		if key.BoundAccountID != "" {
+			if strings.TrimSpace(body.Account) == "" {
+				body.Account = key.BoundAccountID
+			} else {
+				acc, err := h.store.GetAccount(r.Context(), body.Account)
+				if err != nil || acc.ID != key.BoundAccountID {
+					writeError(w, http.StatusForbidden, "api key is restricted to another account")
+					return
+				}
+			}
+		}
 	}
 	task, deduped, err := h.scheduler.EnqueueTask(r.Context(), scheduler.DispatchRequest{
 		Source:         source,
@@ -209,6 +255,10 @@ func (h *RESTHandler) handleGetTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if key := auth.APIKeyFromContext(r.Context()); key != nil && key.BoundAccountID != "" && task.AssignedAccountID != "" && task.AssignedAccountID != key.BoundAccountID {
+		writeError(w, http.StatusForbidden, "api key is restricted to another account")
+		return
+	}
 	events, _ := h.store.ListTaskEvents(r.Context(), task.ID)
 	files, _ := h.store.ListFilesByTask(r.Context(), task.ID)
 	files = h.files.AttachDownloadURLs(r.Context(), files, requestBaseURL(r))
@@ -221,6 +271,12 @@ func (h *RESTHandler) handleGetTask(w http.ResponseWriter, r *http.Request) {
 
 func (h *RESTHandler) handleWaitTask(w http.ResponseWriter, r *http.Request) {
 	taskID := r.PathValue("id")
+	if key := auth.APIKeyFromContext(r.Context()); key != nil && key.BoundAccountID != "" {
+		if t, gerr := h.store.GetTask(r.Context(), taskID); gerr == nil && t.AssignedAccountID != "" && t.AssignedAccountID != key.BoundAccountID {
+			writeError(w, http.StatusForbidden, "api key is restricted to another account")
+			return
+		}
+	}
 	timeoutSec := 60
 	if raw := r.URL.Query().Get("timeout_s"); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil {
@@ -246,6 +302,12 @@ func (h *RESTHandler) handleWaitTask(w http.ResponseWriter, r *http.Request) {
 
 func (h *RESTHandler) handleReplyTask(w http.ResponseWriter, r *http.Request) {
 	taskID := r.PathValue("id")
+	if key := auth.APIKeyFromContext(r.Context()); key != nil && key.BoundAccountID != "" {
+		if t, gerr := h.store.GetTask(r.Context(), taskID); gerr == nil && t.AssignedAccountID != "" && t.AssignedAccountID != key.BoundAccountID {
+			writeError(w, http.StatusForbidden, "api key is restricted to another account")
+			return
+		}
+	}
 	var body struct {
 		Message string `json:"message"`
 	}
@@ -263,6 +325,12 @@ func (h *RESTHandler) handleReplyTask(w http.ResponseWriter, r *http.Request) {
 
 func (h *RESTHandler) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 	taskID := r.PathValue("id")
+	if key := auth.APIKeyFromContext(r.Context()); key != nil && key.BoundAccountID != "" {
+		if t, gerr := h.store.GetTask(r.Context(), taskID); gerr == nil && t.AssignedAccountID != "" && t.AssignedAccountID != key.BoundAccountID {
+			writeError(w, http.StatusForbidden, "api key is restricted to another account")
+			return
+		}
+	}
 	task, err := h.scheduler.CancelTask(r.Context(), taskID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {

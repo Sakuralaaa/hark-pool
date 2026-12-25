@@ -174,7 +174,14 @@ func (s *Server) addPoolReadTools(srv *mcp.Server) {
 			Busy           bool     `json:"busy"`
 		}
 		items := make([]accSummary, 0, len(accounts))
+		boundAccID := ""
+		if k := auth.APIKeyFromContext(ctx); k != nil {
+			boundAccID = k.BoundAccountID
+		}
 		for _, a := range accounts {
+			if boundAccID != "" && a.ID != boundAccID {
+				continue
+			}
 			items = append(items, accSummary{
 				ID:             a.ID,
 				Alias:          a.Alias,
@@ -209,12 +216,21 @@ func (s *Server) addPoolReadTools(srv *mcp.Server) {
 		Description: "List Hark Projects (isolated workspaces) with their id, title, account, role_tags, busy state, and task count.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in listProjectsIn) (*mcp.CallToolResult, any, error) {
 		var accID string
+		boundAccID := ""
+		if k := auth.APIKeyFromContext(ctx); k != nil {
+			boundAccID = k.BoundAccountID
+		}
 		if strings.TrimSpace(in.Account) != "" {
 			acc, err := s.store.GetAccount(ctx, in.Account)
 			if err != nil {
 				return nil, nil, fmt.Errorf("account not found: %s", in.Account)
 			}
+			if boundAccID != "" && acc.ID != boundAccID {
+				return nil, nil, errors.New("forbidden: api key is restricted to another account")
+			}
 			accID = acc.ID
+		} else if boundAccID != "" {
+			accID = boundAccID
 		}
 		projects, err := s.store.ListProjects(ctx, accID, in.IncludeArchived, false)
 		if err != nil {
@@ -265,14 +281,27 @@ func (s *Server) addTaskDispatchTools(srv *mcp.Server) {
 		Description: "Dispatch an asynchronous task to a Hark account/project. Returns task_id and assignment immediately. Follow up with wait_task(task_id) to collect the final result.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in dispatchTaskIn) (*mcp.CallToolResult, any, error) {
 		source := model.TaskSourceCommanderMCP
-		if k := auth.APIKeyFromContext(ctx); k != nil && k.HasPermission(model.PermFilesUpload) {
-			source = model.TaskSourceLocalAPI
+		targetAccount := in.Account
+		if k := auth.APIKeyFromContext(ctx); k != nil {
+			if k.HasPermission(model.PermFilesUpload) {
+				source = model.TaskSourceLocalAPI
+			}
+			if k.BoundAccountID != "" {
+				if strings.TrimSpace(targetAccount) == "" {
+					targetAccount = k.BoundAccountID
+				} else {
+					acc, err := s.store.GetAccount(ctx, targetAccount)
+					if err != nil || acc.ID != k.BoundAccountID {
+						return nil, nil, errors.New("forbidden: api key is restricted to another account")
+					}
+				}
+			}
 		}
 		task, deduped, err := s.scheduler.EnqueueTask(ctx, scheduler.DispatchRequest{
 			Source:         source,
 			Title:          in.Title,
 			Brief:          in.Brief,
-			Account:        in.Account,
+			Account:        targetAccount,
 			Project:        in.Project,
 			Role:           in.Role,
 			Priority:       in.Priority,
@@ -302,6 +331,11 @@ func (s *Server) addTaskDispatchTools(srv *mcp.Server) {
 		if strings.TrimSpace(in.TaskID) == "" {
 			return nil, nil, errors.New("task_id is required")
 		}
+		if k := auth.APIKeyFromContext(ctx); k != nil && k.BoundAccountID != "" {
+			if t, gerr := s.store.GetTask(ctx, in.TaskID); gerr == nil && t.AssignedAccountID != "" && t.AssignedAccountID != k.BoundAccountID {
+				return nil, nil, errors.New("forbidden: api key is restricted to another account")
+			}
+		}
 		task, err := s.scheduler.WaitTask(ctx, in.TaskID, in.TimeoutS)
 		if err != nil {
 			return nil, nil, err
@@ -320,6 +354,9 @@ func (s *Server) addTaskDispatchTools(srv *mcp.Server) {
 		if err != nil {
 			return nil, nil, err
 		}
+		if k := auth.APIKeyFromContext(ctx); k != nil && k.BoundAccountID != "" && task.AssignedAccountID != "" && task.AssignedAccountID != k.BoundAccountID {
+			return nil, nil, errors.New("forbidden: api key is restricted to another account")
+		}
 		return jsonResult(s.compactTaskPayload(ctx, task))
 	})
 
@@ -331,6 +368,11 @@ func (s *Server) addTaskDispatchTools(srv *mcp.Server) {
 		Name:        "reply_task",
 		Description: "Send a clarification reply to a task in awaiting_clarification state and resume polling in the same Hark project conversation.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in replyTaskIn) (*mcp.CallToolResult, any, error) {
+		if k := auth.APIKeyFromContext(ctx); k != nil && k.BoundAccountID != "" {
+			if t, gerr := s.store.GetTask(ctx, in.TaskID); gerr == nil && t.AssignedAccountID != "" && t.AssignedAccountID != k.BoundAccountID {
+				return nil, nil, errors.New("forbidden: api key is restricted to another account")
+			}
+		}
 		task, err := s.scheduler.ReplyTask(ctx, in.TaskID, in.Message)
 		if err != nil {
 			return nil, nil, err
@@ -349,6 +391,11 @@ func (s *Server) addTaskDispatchTools(srv *mcp.Server) {
 		Name:        "cancel_task",
 		Description: "Cancel a queued, running, or awaiting_clarification task and immediately free the assigned project.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in cancelTaskIn) (*mcp.CallToolResult, any, error) {
+		if k := auth.APIKeyFromContext(ctx); k != nil && k.BoundAccountID != "" {
+			if t, gerr := s.store.GetTask(ctx, in.TaskID); gerr == nil && t.AssignedAccountID != "" && t.AssignedAccountID != k.BoundAccountID {
+				return nil, nil, errors.New("forbidden: api key is restricted to another account")
+			}
+		}
 		task, err := s.scheduler.CancelTask(ctx, in.TaskID)
 		if err != nil {
 			return nil, nil, err
@@ -370,7 +417,18 @@ func (s *Server) addProjectCreateTools(srv *mcp.Server) {
 		Name:        "create_project",
 		Description: "Create a new isolated Hark Project on the specified account (via its main chat + project list diff) and tag it for routing.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in createProjectIn) (*mcp.CallToolResult, any, error) {
-		prj, err := s.projects.CreateProject(ctx, in.Account, in.Name, in.RoleTags)
+		targetAccount := in.Account
+		if k := auth.APIKeyFromContext(ctx); k != nil && k.BoundAccountID != "" {
+			if strings.TrimSpace(targetAccount) == "" {
+				targetAccount = k.BoundAccountID
+			} else {
+				acc, err := s.store.GetAccount(ctx, targetAccount)
+				if err != nil || acc.ID != k.BoundAccountID {
+					return nil, nil, errors.New("forbidden: api key is restricted to another account")
+				}
+			}
+		}
+		prj, err := s.projects.CreateProject(ctx, targetAccount, in.Name, in.RoleTags)
 		if err != nil {
 			return nil, nil, err
 		}

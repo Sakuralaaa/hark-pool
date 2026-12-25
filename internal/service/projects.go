@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"hark-pool/internal/crypto"
@@ -25,11 +26,14 @@ type SyncResult struct {
 
 // ProjectService handles project sync, main-chat project creation via diff, history, manual send, archive, and rotation.
 type ProjectService struct {
-	store             *db.Store
-	pool              *PoolService
-	logger            *slog.Logger
-	createPollPeriod  time.Duration
-	createMaxWait     time.Duration
+	store            *db.Store
+	pool             *PoolService
+	logger           *slog.Logger
+	createPollPeriod time.Duration
+	createMaxWait    time.Duration
+
+	createMu     sync.Mutex
+	accountLocks map[string]*sync.Mutex
 }
 
 func NewProjectService(store *db.Store, pool *PoolService, logger *slog.Logger) *ProjectService {
@@ -42,7 +46,20 @@ func NewProjectService(store *db.Store, pool *PoolService, logger *slog.Logger) 
 		logger:           logger,
 		createPollPeriod: 4 * time.Second,
 		createMaxWait:    90 * time.Second,
+		accountLocks:     make(map[string]*sync.Mutex),
 	}
+}
+
+func (ps *ProjectService) lockAccountCreate(accountID string) func() {
+	ps.createMu.Lock()
+	mu, ok := ps.accountLocks[accountID]
+	if !ok {
+		mu = &sync.Mutex{}
+		ps.accountLocks[accountID] = mu
+	}
+	ps.createMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
 }
 
 func (ps *ProjectService) SetCreatePollTiming(period, maxWait time.Duration) {
@@ -192,6 +209,8 @@ func (ps *ProjectService) CreateProject(ctx context.Context, accountIDOrAlias, n
 	if !acc.Enabled || acc.Status != model.AccountStatusHealthy {
 		return nil, fmt.Errorf("account %s is not healthy (status=%s)", acc.Alias, acc.Status)
 	}
+	unlock := ps.lockAccountCreate(acc.ID)
+	defer unlock()
 	client, err := ps.pool.ClientForAccount(ctx, acc.ID)
 	if err != nil {
 		return nil, err

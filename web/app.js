@@ -45,8 +45,6 @@
     selectedPerms: new Set(PERMISSIONS.filter(p => p.defaultOn).map(p => p.id)),
     settings: null,
     onboardMode: "browser",
-    browserManualFinish: false,
-    browserAliasPending: "",
     browserStatus: null,
     overviewDigest: "",
     chatPollUntil: 0,
@@ -364,6 +362,7 @@
         state.authenticated = false;
         stopAutoPoll();
         stopBrowserPoll();
+        stopChatPoll();
         render();
       }
       throw new Error(data.error || `HTTP ${res.status}`);
@@ -455,12 +454,24 @@
     if (chatPollTimer) { clearInterval(chatPollTimer); chatPollTimer = null; }
   }
 
+  const ACTIVE_JOB_STATES = new Set(["queued", "pending", "running", "processing", "in_progress", "streaming"]);
+
+  function isMsgActive(m) {
+    if (!m) return false;
+    if (m.is_streaming) return true;
+    if (m.job_status && ACTIVE_JOB_STATES.has(String(m.job_status).toLowerCase())) return true;
+    if (Array.isArray(m.tool_calls) && m.tool_calls.some(tc => tc.status && ACTIVE_JOB_STATES.has(String(tc.status).toLowerCase()))) {
+      return true;
+    }
+    return false;
+  }
+
   function startChatPollIfNeeded() {
     stopChatPoll();
     if (state.view !== "project" || state.projectTab !== "chat" || !state.viewId) return;
     const msgs = Array.isArray(state.projectHistory) ? state.projectHistory : [];
-    const hasStreaming = msgs.some(m => m.is_streaming);
-    if (!hasStreaming && Date.now() > state.chatPollUntil) return;
+    const hasActive = msgs.some(isMsgActive);
+    if (!hasActive && Date.now() > state.chatPollUntil) return;
 
     const targetProjId = state.viewId;
     chatPollTimer = setInterval(async () => {
@@ -469,7 +480,7 @@
         return;
       }
       const msgsNow = Array.isArray(state.projectHistory) ? state.projectHistory : [];
-      if (!msgsNow.some(m => m.is_streaming) && Date.now() > state.chatPollUntil) {
+      if (!msgsNow.some(isMsgActive) && Date.now() > state.chatPollUntil) {
         stopChatPoll();
         return;
       }
@@ -482,11 +493,13 @@
           const col = $(".chat-column");
           if (stream && col) {
             const nearBottom = (stream.scrollHeight - stream.scrollTop - stream.clientHeight) < 80;
+            copyStore = [];
             col.innerHTML = buildChatMessagesHtml();
             bindCopyButtons(col);
             if (nearBottom) stream.scrollTop = stream.scrollHeight;
           }
-          if (!nextMsgs.some(m => m.is_streaming) && nextMsgs.length > msgsNow.length && nextMsgs[nextMsgs.length - 1]?.role === "assistant") {
+          const lastMsg = nextMsgs[nextMsgs.length - 1];
+          if (!nextMsgs.some(isMsgActive) && nextMsgs.length > msgsNow.length && lastMsg?.role === "assistant" && (lastMsg.content || "").trim()) {
             state.chatPollUntil = 0;
             stopChatPoll();
           }
@@ -993,7 +1006,7 @@
             <div class="msg-assistant-head">
               <div class="msg-assistant-meta">
                 <strong>Hark</strong>
-                ${m.is_streaming ? `<span class="streaming-pill">生成中</span>` : `<span>${fmtTime(m.timestamp)}</span>`}
+                ${isMsgActive(m) ? `<span class="streaming-pill">生成中</span>` : `<span>${fmtTime(m.timestamp)}</span>`}
               </div>
               <button type="button" class="msg-copy-btn" data-copy-id="${copyId}">${ICONS.copy}复制</button>
             </div>
@@ -1194,7 +1207,7 @@
       <div class="card">
         <div class="card-header">
           <div class="seg-tabs">
-            <button class="seg-tab ${state.onboardMode === "browser" ? "active" : ""}" data-onboard-mode="browser">网页登录 / 注册</button>
+            <button class="seg-tab ${state.onboardMode === "browser" ? "active" : ""}" data-onboard-mode="browser">网页登录</button>
             <button class="seg-tab ${state.onboardMode === "cookie" ? "active" : ""}" data-onboard-mode="cookie">Cookie 导入</button>
             <button class="seg-tab ${state.onboardMode === "otp" ? "active" : ""}" data-onboard-mode="otp">邮箱 OTP</button>
           </div>
@@ -1205,31 +1218,22 @@
             <div class="vnc-shell">
               <div class="vnc-bar">
                 <form id="vnc-paste-form" class="flex-gap" style="flex:1;min-width:220px;">
-                  <input type="text" id="vnc-paste-input" placeholder="先点画面输入框，再把邮箱/密码/验证码贴这里填入" style="height:29px;font-size:12.5px;flex:1;max-width:340px;" />
+                  <input type="text" id="vnc-paste-input" placeholder="先点画面输入框，再把邮箱/密码/验证码贴这里填入" style="height:29px;font-size:12.5px;flex:1;max-width:360px;" />
                   <button type="submit" class="btn btn-sm">填入</button>
-                  <button type="button" class="btn btn-sm" id="btn-vnc-clip">剪贴板填入</button>
+                  <button type="button" class="btn btn-sm" id="btn-vnc-clip">读取剪贴板填入</button>
                 </form>
-                <div class="flex-gap">
-                  ${bs.manual_finish ? `<button type="button" class="btn btn-primary btn-sm" id="btn-capture-browser">完成引导并接入</button>` : ""}
-                  <button type="button" class="btn btn-danger btn-sm" id="btn-stop-browser">关闭窗口</button>
-                </div>
+                <button type="button" class="btn btn-danger btn-sm" id="btn-stop-browser">关闭窗口</button>
               </div>
               <iframe class="vnc-frame" src="${esc(bs.vnc_url)}" allow="clipboard-read; clipboard-write"></iframe>
             </div>
           ` : `
-            <form id="browser-start-form" style="max-width:460px;">
+            <form id="browser-start-form" style="max-width:440px;">
               <div class="form-group">
                 <label>账号名称（可选，留空自动按邮箱命名）</label>
-                <input type="text" id="brw-alias" value="${esc(state.browserAliasPending)}" placeholder="例如：主力号 / 生图号 / 代码号" />
-              </div>
-              <div class="form-group">
-                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:500;">
-                  <input type="checkbox" id="brw-manual-finish" ${state.browserManualFinish ? "checked" : ""} style="width:auto;" />
-                  新账号注册模式（手动过人机验证并走完 Hark 引导后再点保存）
-                </label>
+                <input type="text" id="brw-alias" placeholder="例如：主力号 / 生图号 / 代码号" />
               </div>
               <button type="submit" class="btn btn-primary" id="btn-start-browser" ${!bs.available ? "disabled" : ""}>
-                ${ICONS.globe}${bs.available ? "打开 Hark 登录 / 注册窗口" : "容器未启用远程浏览器"}
+                ${ICONS.globe}${bs.available ? "打开 Hark 登录窗口" : "容器未启用远程浏览器"}
               </button>
             </form>
           `
@@ -1833,6 +1837,7 @@
       state.authenticated = false;
       stopAutoPoll();
       stopBrowserPoll();
+      stopChatPoll();
       render();
     };
     if ($("#btn-refresh")) $("#btn-refresh").onclick = () => navigate(state.view, state.viewId);
@@ -1964,6 +1969,9 @@
         if (state.projectTab === "chat") {
           const stream = $("#chat-stream");
           if (stream) stream.scrollTop = stream.scrollHeight;
+          startChatPollIfNeeded();
+        } else {
+          stopChatPoll();
         }
       };
     });
@@ -2003,6 +2011,7 @@
                 const stream = $("#chat-stream");
                 const col = $(".chat-column");
                 if (stream && col) {
+                  copyStore = [];
                   col.innerHTML = buildChatMessagesHtml();
                   bindCopyButtons(col);
                   stream.scrollTop = stream.scrollHeight;
@@ -2066,40 +2075,16 @@
       $("#browser-start-form").onsubmit = async (e) => {
         e.preventDefault();
         const btn = $("#btn-start-browser");
-        const aliasVal = $("#brw-alias").value.trim();
-        const manualVal = !!$("#brw-manual-finish")?.checked;
-        state.browserAliasPending = aliasVal;
-        state.browserManualFinish = manualVal;
         btn.disabled = true;
         btn.textContent = "正在启动浏览器...";
         try {
           state.browserStatus = await api("/panel/api/browser-login/start", {
             method: "POST",
-            body: { alias: aliasVal, manual_finish: manualVal },
+            body: { alias: $("#brw-alias").value.trim() },
           });
           render();
           startBrowserPoll();
-        } catch (err) { toast(err.message, "err"); btn.disabled = false; btn.textContent = "打开 Hark 登录 / 注册窗口"; }
-      };
-    }
-    if ($("#btn-capture-browser")) {
-      $("#btn-capture-browser").onclick = async () => {
-        const btn = $("#btn-capture-browser");
-        btn.disabled = true;
-        btn.textContent = "正在保存...";
-        try {
-          const done = await api("/panel/api/browser-login/capture", {
-            method: "POST",
-            body: { alias: state.browserAliasPending || "" },
-          });
-          stopBrowserPoll();
-          toast(`已接入：${done.account_alias}`);
-          navigate("account", done.account_id);
-        } catch (err) {
-          toast(err.message, "err");
-          btn.disabled = false;
-          btn.textContent = "完成引导并接入";
-        }
+        } catch (err) { toast(err.message, "err"); btn.disabled = false; btn.textContent = "打开 Hark 登录窗口"; }
       };
     }
     if ($("#vnc-paste-form")) {

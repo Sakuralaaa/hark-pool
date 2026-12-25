@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -42,7 +41,6 @@ const (
 type SessionStatus struct {
 	Available    bool   `json:"available"`
 	Active       bool   `json:"active"`
-	ManualFinish bool   `json:"manual_finish,omitempty"`
 	SessionID    string `json:"session_id,omitempty"`
 	Status       string `json:"status"` // idle | starting | ready | completed | failed | cancelled
 	Message      string `json:"message,omitempty"`
@@ -79,7 +77,17 @@ func NewManager(store *db.Store, pool *service.PoolService, logger *slog.Logger)
 		state:   SessionStatus{Available: isAvailable(), Status: "idle"},
 		novncFS: http.FileServer(http.Dir(novncWebDir)),
 		upgrader: websocket.Upgrader{
-			CheckOrigin:  func(r *http.Request) bool { return true },
+			CheckOrigin: func(r *http.Request) bool {
+				origin := strings.TrimSpace(r.Header.Get("Origin"))
+				if origin == "" {
+					return true
+				}
+				u, err := url.Parse(origin)
+				if err != nil {
+					return false
+				}
+				return strings.EqualFold(u.Host, r.Host)
+			},
 			Subprotocols: []string{"binary"},
 		},
 	}
@@ -132,9 +140,7 @@ func (m *Manager) Status() SessionStatus {
 
 // Start launches an on-demand Camoufox (Camoucat) session on Xvfb + x11vnc, served directly
 // through Go's native static FileServer + WebSocket-to-TCP VNC bridge (no websockify needed).
-// When manualFinish is true, the browser stays open after login so the user can complete signup/onboarding
-// before clicking capture.
-func (m *Manager) Start(existingAccountID, alias string, manualFinish bool) (SessionStatus, error) {
+func (m *Manager) Start(existingAccountID, alias string) (SessionStatus, error) {
 	pyBin := findCamoufoxPython()
 	if pyBin == "" || !isAvailable() {
 		return m.Status(), errors.New("当前容器未安装远程登录浏览器组件（Camoufox / noVNC）")
@@ -257,88 +263,24 @@ func (m *Manager) Start(existingAccountID, alias string, manualFinish bool) (Ses
 
 	vncURL := fmt.Sprintf("/panel/vnc.html?t=%d", time.Now().Unix())
 
-	msg := "请在窗口中完成 Hark 登录，登录成功后会自动写入 Cookie 并关闭窗口"
-	if manualFinish {
-		msg = "请在窗口中完成注册、人机验证与引导流程，完成后点击上方「完成并接入」保存 Cookie"
-	}
-
 	m.mu.Lock()
 	m.cmds = cmds
 	m.tempDir = tmpDir
 	m.cancel = cancel
 	m.state = SessionStatus{
-		Available:    true,
-		Active:       true,
-		ManualFinish: manualFinish,
-		SessionID:    sid,
-		Status:       "ready",
-		Message:      msg,
-		VNCURL:       vncURL,
-		ExpiresAt:    time.Now().Add(sessionTTL).Unix(),
+		Available: true,
+		Active:    true,
+		SessionID: sid,
+		Status:    "ready",
+		Message:   "请在窗口中完成 Hark 登录，登录成功后会自动写入 Cookie 并关闭窗口",
+		VNCURL:    vncURL,
+		ExpiresAt: time.Now().Add(sessionTTL).Unix(),
 	}
 	st := m.state
 	m.mu.Unlock()
 
-	if !manualFinish {
-		go m.watchCookies(ctx, sid, harkBase, existingAccountID, alias)
-	} else {
-		go m.watchTimeout(ctx, sid)
-	}
+	go m.watchCookies(ctx, sid, harkBase, existingAccountID, alias)
 	return st, nil
-}
-
-func (m *Manager) watchTimeout(ctx context.Context, sid string) {
-	<-ctx.Done()
-	m.mu.Lock()
-	if m.state.SessionID == sid && m.state.Status == "ready" {
-		m.state = SessionStatus{Available: true, Status: "failed", Message: "注册/登录窗口已超时自动关闭"}
-	}
-	m.mu.Unlock()
-	m.Stop()
-}
-
-// CaptureNow manually snapshots cookies from the active Camoufox session and imports the account.
-func (m *Manager) CaptureNow(ctx context.Context, existingAccountID, alias string) (SessionStatus, error) {
-	st := m.Status()
-	if !st.Active {
-		return st, errors.New("当前没有进行中的浏览器会话")
-	}
-	cfg, _ := m.store.GetRuntimeSettings(ctx)
-	harkBase := strings.TrimRight(cfg.HarkBaseURL, "/")
-	if harkBase == "" {
-		harkBase = hark.DefaultBaseURL
-	}
-	cookies, err := fetchWorkerCookies(ctx)
-	if err != nil || len(cookies) == 0 {
-		return st, errors.New("暂未检测到 Hark 登录 Cookie，请先完成登录/注册与引导后再试")
-	}
-	if cookies[hark.SessionCookieName] == "" && cookies[hark.LegacySessionCookie] == "" {
-		return st, errors.New("暂未检测到有效的 Hark Session Cookie，请先完成邮箱/账号验证")
-	}
-	checkClient := hark.NewClient(cookies, hark.WithBaseURL(harkBase))
-	sess, err := checkClient.GetSession(ctx)
-	if err != nil || sess == nil || sess.UserID == "" {
-		return st, errors.New("登录态尚未生效，请确认已完成 Hark 注册引导")
-	}
-	acc, err := m.pool.ImportCookiesFromBrowser(ctx, existingAccountID, alias, cookies)
-	if err != nil {
-		return st, err
-	}
-	m.mu.Lock()
-	m.state = SessionStatus{
-		Available:    true,
-		Active:       false,
-		SessionID:    st.SessionID,
-		Status:       "completed",
-		Message:      "注册/登录成功，Cookie 已加密入库并完成同步",
-		AccountID:    acc.ID,
-		AccountAlias: acc.Alias,
-		Email:        acc.Email,
-	}
-	done := m.state
-	m.mu.Unlock()
-	m.Stop()
-	return done, nil
 }
 
 func (m *Manager) Stop() {
@@ -582,5 +524,7 @@ func (m *Manager) bridgeVNCTCP(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	<-errCh
-	_, _ = io.Discard.Write(nil)
+	_ = wsConn.Close()
+	_ = tcpConn.Close()
+	<-errCh
 }
