@@ -88,9 +88,10 @@ func (h *PanelHandler) Register(mux *http.ServeMux) {
 	mux.Handle("POST /panel/api/keys", h.requireAdmin(h.handleCreateKey))
 	mux.Handle("POST /panel/api/keys/{id}/revoke", h.requireAdmin(h.handleRevokeKey))
 
-	// Embedded browser auto-login (Chromium + noVNC + CDP cookie capture)
+	// Embedded browser auto-login (Camoufox + noVNC + cookie capture)
 	mux.Handle("GET /panel/api/browser-login/status", h.requireAdmin(h.handleBrowserLoginStatus))
 	mux.Handle("POST /panel/api/browser-login/start", h.requireAdmin(h.handleBrowserLoginStart))
+	mux.Handle("POST /panel/api/browser-login/capture", h.requireAdmin(h.handleBrowserLoginCapture))
 	mux.Handle("POST /panel/api/browser-login/stop", h.requireAdmin(h.handleBrowserLoginStop))
 	mux.Handle("POST /panel/api/browser-login/type", h.requireAdmin(h.handleBrowserLoginType))
 	mux.Handle("GET /panel/browser-vnc/", h.requireAdmin(h.handleBrowserVNCProxy))
@@ -710,15 +711,35 @@ func (h *PanelHandler) handleBrowserLoginStart(w http.ResponseWriter, r *http.Re
 		return
 	}
 	var body struct {
-		AccountID string `json:"account_id"`
-		Alias     string `json:"alias"`
+		AccountID    string `json:"account_id"`
+		Alias        string `json:"alias"`
+		ManualFinish bool   `json:"manual_finish"`
 	}
 	_ = decodeJSON(r, &body)
-	st, err := h.browser.Start(body.AccountID, body.Alias)
+	st, err := h.browser.Start(body.AccountID, body.Alias, body.ManualFinish)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (h *PanelHandler) handleBrowserLoginCapture(w http.ResponseWriter, r *http.Request) {
+	if h.browser == nil {
+		writeError(w, http.StatusServiceUnavailable, "browser login not enabled")
+		return
+	}
+	var body struct {
+		AccountID string `json:"account_id"`
+		Alias     string `json:"alias"`
+	}
+	_ = decodeJSON(r, &body)
+	st, err := h.browser.CaptureNow(r.Context(), body.AccountID, body.Alias)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	h.scheduler.Nudge()
 	writeJSON(w, http.StatusOK, st)
 }
 

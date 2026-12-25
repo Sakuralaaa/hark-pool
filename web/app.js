@@ -45,7 +45,11 @@
     selectedPerms: new Set(PERMISSIONS.filter(p => p.defaultOn).map(p => p.id)),
     settings: null,
     onboardMode: "browser",
+    browserManualFinish: false,
+    browserAliasPending: "",
     browserStatus: null,
+    overviewDigest: "",
+    chatPollUntil: 0,
     otpEmail: "",
     modalOpen: false,
     drawerOpen: false,
@@ -53,8 +57,30 @@
 
   let pollTimer = null;
   let browserPollTimer = null;
+  let chatPollTimer = null;
   let copyStore = [];
   const $ = (sel, root = document) => root.querySelector(sel);
+
+  async function copyText(text) {
+    const val = String(text ?? "");
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(val);
+        return true;
+      }
+    } catch {}
+    const ta = document.createElement("textarea");
+    ta.value = val;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch {}
+    ta.remove();
+    return ok;
+  }
 
   function registerCopy(text) {
     const idx = copyStore.length;
@@ -400,9 +426,14 @@
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (state.view === "overview") {
         try {
-          state.overview = await api("/panel/api/overview");
-          state.accounts = state.overview.accounts || [];
-          render();
+          const next = await api("/panel/api/overview");
+          const digest = JSON.stringify({ a: next.accounts, t: next.recent_tasks, c: next.task_counts });
+          if (digest !== state.overviewDigest) {
+            state.overviewDigest = digest;
+            state.overview = next;
+            state.accounts = next.accounts || [];
+            render();
+          }
         } catch {}
       } else if (state.view === "task" && state.viewId) {
         const st = state.taskDetail?.task?.status;
@@ -418,6 +449,50 @@
 
   function stopAutoPoll() {
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  }
+
+  function stopChatPoll() {
+    if (chatPollTimer) { clearInterval(chatPollTimer); chatPollTimer = null; }
+  }
+
+  function startChatPollIfNeeded() {
+    stopChatPoll();
+    if (state.view !== "project" || state.projectTab !== "chat" || !state.viewId) return;
+    const msgs = Array.isArray(state.projectHistory) ? state.projectHistory : [];
+    const hasStreaming = msgs.some(m => m.is_streaming);
+    if (!hasStreaming && Date.now() > state.chatPollUntil) return;
+
+    const targetProjId = state.viewId;
+    chatPollTimer = setInterval(async () => {
+      if (state.view !== "project" || state.projectTab !== "chat" || state.viewId !== targetProjId || !state.authenticated) {
+        stopChatPoll();
+        return;
+      }
+      const msgsNow = Array.isArray(state.projectHistory) ? state.projectHistory : [];
+      if (!msgsNow.some(m => m.is_streaming) && Date.now() > state.chatPollUntil) {
+        stopChatPoll();
+        return;
+      }
+      try {
+        const hist = await api(`/panel/api/projects/${encodeURIComponent(targetProjId)}/history`);
+        const nextMsgs = hist.messages || [];
+        if (JSON.stringify(nextMsgs) !== JSON.stringify(state.projectHistory)) {
+          state.projectHistory = nextMsgs;
+          const stream = $("#chat-stream");
+          const col = $(".chat-column");
+          if (stream && col) {
+            const nearBottom = (stream.scrollHeight - stream.scrollTop - stream.clientHeight) < 80;
+            col.innerHTML = buildChatMessagesHtml();
+            bindCopyButtons(col);
+            if (nearBottom) stream.scrollTop = stream.scrollHeight;
+          }
+          if (!nextMsgs.some(m => m.is_streaming) && nextMsgs.length > msgsNow.length && nextMsgs[nextMsgs.length - 1]?.role === "assistant") {
+            state.chatPollUntil = 0;
+            stopChatPoll();
+          }
+        }
+      } catch {}
+    }, 3000);
   }
 
   function startBrowserPoll(onCompleted) {
@@ -478,15 +553,20 @@
 
   async function navigate(view, id = null) {
     state.drawerOpen = false;
+    stopChatPoll();
     if (state.view === "onboarding" && view !== "onboarding") stopBrowserPoll();
     if (view === "task") state.taskResultRaw = false;
-    if (view === "project" && (state.view !== "project" || state.viewId !== id)) state.projectTab = "chat";
+    if (view === "project" && (state.view !== "project" || state.viewId !== id)) {
+      state.projectTab = "chat";
+      state.chatPollUntil = 0;
+    }
     state.view = view;
     state.viewId = id;
     render();
     try {
       if (view === "overview") {
         state.overview = await api("/panel/api/overview");
+        state.overviewDigest = JSON.stringify({ a: state.overview.accounts, t: state.overview.recent_tasks, c: state.overview.task_counts });
         state.accounts = state.overview.accounts || [];
         if (state.overview.settings?.public_base_url) state.publicBaseUrl = state.overview.settings.public_base_url;
       } else if (view === "tasks") {
@@ -525,6 +605,7 @@
       if (view === "project" && state.projectTab === "chat") {
         const stream = $("#chat-stream");
         if (stream) stream.scrollTop = stream.scrollHeight;
+        startChatPollIfNeeded();
       }
     } catch (e) {
       toast(e.message, "err");
@@ -877,6 +958,53 @@
     `;
   }
 
+  function buildChatMessagesHtml() {
+    if (!state.projectHistory) {
+      return `<div class="muted" style="text-align:center;padding:56px 0;">加载对话中...</div>`;
+    }
+    if (state.projectHistory.error) {
+      return `<div class="banner banner-err">${esc(state.projectHistory.error)}</div>`;
+    }
+    const msgs = state.projectHistory.filter(m => (m.content && m.content.trim()) || (m.attachments && m.attachments.length > 0));
+    if (msgs.length === 0) {
+      return `<div class="muted" style="text-align:center;padding:64px 0;">暂无对话消息</div>`;
+    }
+    return msgs.map(m => {
+      const isUser = m.role === "user";
+      const attHtml = (m.attachments || []).length
+        ? `<div class="flex-gap mt-8">${m.attachments.map(att => `<span class="att-chip">${ICONS.file}${esc(att.name || att.media_type)}</span>`).join("")}</div>`
+        : "";
+      if (isUser) {
+        return `
+          <div class="msg-row user">
+            <div class="msg-bubble-user">
+              ${renderMarkdown(m.content || "")}
+              ${attHtml}
+            </div>
+            <div class="msg-user-time">${fmtTime(m.timestamp)}</div>
+          </div>
+        `;
+      }
+      const copyId = registerCopy(m.content || "");
+      return `
+        <div class="msg-row assistant">
+          <div class="msg-avatar">H</div>
+          <div class="msg-assistant-wrap">
+            <div class="msg-assistant-head">
+              <div class="msg-assistant-meta">
+                <strong>Hark</strong>
+                ${m.is_streaming ? `<span class="streaming-pill">生成中</span>` : `<span>${fmtTime(m.timestamp)}</span>`}
+              </div>
+              <button type="button" class="msg-copy-btn" data-copy-id="${copyId}">${ICONS.copy}复制</button>
+            </div>
+            ${renderMarkdown(m.content || "")}
+            ${attHtml}
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
+
   function renderProjectDetail() {
     const d = state.projectDetail;
     if (!d) return `<div class="card muted">加载中...</div>`;
@@ -939,53 +1067,7 @@
       `;
     }
 
-    // Chat tab
-    let historyHtml = `<div class="muted" style="text-align:center;padding:56px 0;">加载对话中...</div>`;
-    if (state.projectHistory) {
-      if (state.projectHistory.error) {
-        historyHtml = `<div class="banner banner-err">${esc(state.projectHistory.error)}</div>`;
-      } else {
-        const msgs = state.projectHistory.filter(m => (m.content && m.content.trim()) || (m.attachments && m.attachments.length > 0));
-        if (msgs.length === 0) {
-          historyHtml = `<div class="muted" style="text-align:center;padding:64px 0;">暂无对话消息</div>`;
-        } else {
-          historyHtml = msgs.map(m => {
-            const isUser = m.role === "user";
-            const attHtml = (m.attachments || []).length
-              ? `<div class="flex-gap mt-8">${m.attachments.map(att => `<span class="att-chip">${ICONS.file}${esc(att.name || att.media_type)}</span>`).join("")}</div>`
-              : "";
-            if (isUser) {
-              return `
-                <div class="msg-row user">
-                  <div class="msg-bubble-user">
-                    ${renderMarkdown(m.content || "")}
-                    ${attHtml}
-                  </div>
-                  <div class="msg-user-time">${fmtTime(m.timestamp)}</div>
-                </div>
-              `;
-            }
-            const copyId = registerCopy(m.content || "");
-            return `
-              <div class="msg-row assistant">
-                <div class="msg-avatar">H</div>
-                <div class="msg-assistant-wrap">
-                  <div class="msg-assistant-head">
-                    <div class="msg-assistant-meta">
-                      <strong>Hark</strong>
-                      ${m.is_streaming ? `<span class="streaming-pill">生成中</span>` : `<span>${fmtTime(m.timestamp)}</span>`}
-                    </div>
-                    <button type="button" class="msg-copy-btn" data-copy-id="${copyId}">${ICONS.copy}复制</button>
-                  </div>
-                  ${renderMarkdown(m.content || "")}
-                  ${attHtml}
-                </div>
-              </div>
-            `;
-          }).join("");
-        }
-      }
-    }
+    const historyHtml = buildChatMessagesHtml();
 
     return `
       ${toolbar}
@@ -1112,7 +1194,7 @@
       <div class="card">
         <div class="card-header">
           <div class="seg-tabs">
-            <button class="seg-tab ${state.onboardMode === "browser" ? "active" : ""}" data-onboard-mode="browser">网页登录</button>
+            <button class="seg-tab ${state.onboardMode === "browser" ? "active" : ""}" data-onboard-mode="browser">网页登录 / 注册</button>
             <button class="seg-tab ${state.onboardMode === "cookie" ? "active" : ""}" data-onboard-mode="cookie">Cookie 导入</button>
             <button class="seg-tab ${state.onboardMode === "otp" ? "active" : ""}" data-onboard-mode="otp">邮箱 OTP</button>
           </div>
@@ -1123,22 +1205,31 @@
             <div class="vnc-shell">
               <div class="vnc-bar">
                 <form id="vnc-paste-form" class="flex-gap" style="flex:1;min-width:220px;">
-                  <input type="text" id="vnc-paste-input" placeholder="先点画面输入框，再把邮箱/密码/验证码贴这里填入" style="height:29px;font-size:12.5px;flex:1;max-width:360px;" />
+                  <input type="text" id="vnc-paste-input" placeholder="先点画面输入框，再把邮箱/密码/验证码贴这里填入" style="height:29px;font-size:12.5px;flex:1;max-width:340px;" />
                   <button type="submit" class="btn btn-sm">填入</button>
-                  <button type="button" class="btn btn-sm" id="btn-vnc-clip">读取剪贴板填入</button>
+                  <button type="button" class="btn btn-sm" id="btn-vnc-clip">剪贴板填入</button>
                 </form>
-                <button class="btn btn-danger btn-sm" id="btn-stop-browser">关闭窗口</button>
+                <div class="flex-gap">
+                  ${bs.manual_finish ? `<button type="button" class="btn btn-primary btn-sm" id="btn-capture-browser">完成引导并接入</button>` : ""}
+                  <button type="button" class="btn btn-danger btn-sm" id="btn-stop-browser">关闭窗口</button>
+                </div>
               </div>
               <iframe class="vnc-frame" src="${esc(bs.vnc_url)}" allow="clipboard-read; clipboard-write"></iframe>
             </div>
           ` : `
-            <form id="browser-start-form" style="max-width:440px;">
+            <form id="browser-start-form" style="max-width:460px;">
               <div class="form-group">
                 <label>账号名称（可选，留空自动按邮箱命名）</label>
-                <input type="text" id="brw-alias" placeholder="例如：主力号 / 生图号 / 代码号" />
+                <input type="text" id="brw-alias" value="${esc(state.browserAliasPending)}" placeholder="例如：主力号 / 生图号 / 代码号" />
+              </div>
+              <div class="form-group">
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:500;">
+                  <input type="checkbox" id="brw-manual-finish" ${state.browserManualFinish ? "checked" : ""} style="width:auto;" />
+                  新账号注册模式（手动过人机验证并走完 Hark 引导后再点保存）
+                </label>
               </div>
               <button type="submit" class="btn btn-primary" id="btn-start-browser" ${!bs.available ? "disabled" : ""}>
-                ${ICONS.globe}${bs.available ? "打开 Hark 登录窗口" : "容器未启用远程浏览器"}
+                ${ICONS.globe}${bs.available ? "打开 Hark 登录 / 注册窗口" : "容器未启用远程浏览器"}
               </button>
             </form>
           `
@@ -1702,6 +1793,16 @@
     bindEvents();
   }
 
+  function bindCopyButtons(root = document) {
+    root.querySelectorAll("[data-copy-id]").forEach(btn => {
+      btn.onclick = async () => {
+        const text = copyStore[Number(btn.dataset.copyId)] ?? "";
+        const ok = await copyText(text);
+        toast(ok ? "已复制" : "复制失败", ok ? "ok" : "err");
+      };
+    });
+  }
+
   function bindEvents() {
     if ($("#btn-drawer")) $("#btn-drawer").onclick = () => { state.drawerOpen = !state.drawerOpen; render(); };
     if ($("#drawer-bg")) $("#drawer-bg").onclick = () => { state.drawerOpen = false; render(); };
@@ -1725,17 +1826,7 @@
     document.querySelectorAll("[data-open-task]").forEach(el => {
       el.onclick = () => navigate("task", el.dataset.openTask);
     });
-    document.querySelectorAll("[data-copy-id]").forEach(btn => {
-      btn.onclick = async () => {
-        const text = copyStore[Number(btn.dataset.copyId)] ?? "";
-        try {
-          await navigator.clipboard?.writeText(text);
-          toast("已复制");
-        } catch {
-          toast("复制失败", "err");
-        }
-      };
-    });
+    bindCopyButtons(document);
 
     if ($("#btn-logout")) $("#btn-logout").onclick = async () => {
       await api("/panel/api/logout", { method: "POST" });
@@ -1780,28 +1871,36 @@
       };
     });
 
-    if ($("#acc-tag-new")) {
+    function renderAccountTagsBox() {
+      const box = $("#acc-tags-box");
+      if (!box) return;
+      box.innerHTML =
+        state.accountEditTags.map(t => `<span class="tag">${esc(t)}<button type="button" class="tag-remove" data-rm-acctag="${esc(t)}">×</button></span>`).join("") +
+        `<input type="text" id="acc-tag-new" placeholder="生图、coding、审阅、创意、搜集..." />`;
+      box.querySelectorAll("[data-rm-acctag]").forEach(btn => {
+        btn.onclick = () => {
+          state.accountEditTags = state.accountEditTags.filter(t => t !== btn.dataset.rmAcctag);
+          renderAccountTagsBox();
+        };
+      });
       const inp = $("#acc-tag-new");
-      inp.onkeydown = (e) => {
-        if (e.key === "Enter" || e.key === "," || e.key === "，") {
-          e.preventDefault();
-          const v = inp.value.trim().replace(/[,，]$/, "");
-          if (v && !state.accountEditTags.includes(v)) {
-            state.accountEditTags.push(v);
-            render();
-            $("#acc-tag-new")?.focus();
-          } else {
-            inp.value = "";
+      if (inp) {
+        inp.onkeydown = (e) => {
+          if (e.key === "Enter" || e.key === "," || e.key === "，") {
+            e.preventDefault();
+            const v = inp.value.trim().replace(/[,，]$/, "");
+            if (v && !state.accountEditTags.includes(v)) {
+              state.accountEditTags.push(v);
+              renderAccountTagsBox();
+              $("#acc-tag-new")?.focus();
+            } else {
+              inp.value = "";
+            }
           }
-        }
-      };
+        };
+      }
     }
-    document.querySelectorAll("[data-rm-acctag]").forEach(btn => {
-      btn.onclick = () => {
-        state.accountEditTags = state.accountEditTags.filter(t => t !== btn.dataset.rmAcctag);
-        render();
-      };
-    });
+    if ($("#acc-tags-box")) renderAccountTagsBox();
     if ($("#btn-save-profile")) {
       $("#btn-save-profile").onclick = async () => {
         const a = state.accountDetail.account;
@@ -1894,8 +1993,25 @@
           await api(`/panel/api/projects/${encodeURIComponent(state.viewId)}/message`, { method: "POST", body: { message: val } });
           inp.value = "";
           inp.style.height = "auto";
-          toast("已发送");
-          setTimeout(() => navigate("project", state.viewId), 1400);
+          state.chatPollUntil = Date.now() + 180000;
+          toast("已发送，正在等待 Hark 回复");
+          setTimeout(async () => {
+            if (state.view === "project" && state.projectTab === "chat" && state.viewId) {
+              try {
+                const hist = await api(`/panel/api/projects/${encodeURIComponent(state.viewId)}/history`);
+                state.projectHistory = hist.messages || [];
+                const stream = $("#chat-stream");
+                const col = $(".chat-column");
+                if (stream && col) {
+                  col.innerHTML = buildChatMessagesHtml();
+                  bindCopyButtons(col);
+                  stream.scrollTop = stream.scrollHeight;
+                }
+                startChatPollIfNeeded();
+              } catch {}
+            }
+            if (btn) btn.disabled = false;
+          }, 1000);
         } catch (err) { toast(err.message, "err"); if (btn) btn.disabled = false; }
       };
     }
@@ -1950,16 +2066,40 @@
       $("#browser-start-form").onsubmit = async (e) => {
         e.preventDefault();
         const btn = $("#btn-start-browser");
+        const aliasVal = $("#brw-alias").value.trim();
+        const manualVal = !!$("#brw-manual-finish")?.checked;
+        state.browserAliasPending = aliasVal;
+        state.browserManualFinish = manualVal;
         btn.disabled = true;
         btn.textContent = "正在启动浏览器...";
         try {
           state.browserStatus = await api("/panel/api/browser-login/start", {
             method: "POST",
-            body: { alias: $("#brw-alias").value.trim() },
+            body: { alias: aliasVal, manual_finish: manualVal },
           });
           render();
           startBrowserPoll();
-        } catch (err) { toast(err.message, "err"); btn.disabled = false; btn.textContent = "打开 Hark 登录窗口"; }
+        } catch (err) { toast(err.message, "err"); btn.disabled = false; btn.textContent = "打开 Hark 登录 / 注册窗口"; }
+      };
+    }
+    if ($("#btn-capture-browser")) {
+      $("#btn-capture-browser").onclick = async () => {
+        const btn = $("#btn-capture-browser");
+        btn.disabled = true;
+        btn.textContent = "正在保存...";
+        try {
+          const done = await api("/panel/api/browser-login/capture", {
+            method: "POST",
+            body: { alias: state.browserAliasPending || "" },
+          });
+          stopBrowserPoll();
+          toast(`已接入：${done.account_alias}`);
+          navigate("account", done.account_id);
+        } catch (err) {
+          toast(err.message, "err");
+          btn.disabled = false;
+          btn.textContent = "完成引导并接入";
+        }
       };
     }
     if ($("#vnc-paste-form")) {

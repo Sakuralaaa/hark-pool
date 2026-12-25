@@ -32,7 +32,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       xvfb \
       x11vnc \
       novnc \
-      websockify \
       fonts-noto-core \
       fonts-noto-cjk \
     && python3 -m venv /opt/camoufox-venv \

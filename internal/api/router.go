@@ -42,6 +42,7 @@ func NewRouter(
 			return
 		}
 		if _, err := fs.Stat(webFS, rel); err == nil {
+			w.Header().Set("Cache-Control", "no-cache")
 			fileServer.ServeHTTP(w, r)
 			return
 		}

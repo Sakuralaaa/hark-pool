@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -593,11 +594,18 @@ func ParseHistoryMessages(payload map[string]any) []Message {
 			}
 		}
 	}
-	for mid, rec := range byID {
-		if !seen[mid] {
-			ordered = append(ordered, parseMessage(rec))
-			seen[mid] = true
+	if len(byID) > len(ordered) {
+		var extra []Message
+		for mid, rec := range byID {
+			if !seen[mid] {
+				extra = append(extra, parseMessage(rec))
+				seen[mid] = true
+			}
 		}
+		sort.SliceStable(extra, func(i, j int) bool {
+			return extra[i].Timestamp < extra[j].Timestamp
+		})
+		ordered = append(ordered, extra...)
 	}
 	return ordered
 }
@@ -873,18 +881,37 @@ func (c *Client) DownloadAttachment(ctx context.Context, downloadURL string, max
 	if strings.HasPrefix(downloadURL, "/") {
 		target = c.baseURL + downloadURL
 	}
-	// Use a client that follows redirects for S3 presigned redirects, while sending cookies on Hark host.
+	baseParsed, _ := url.Parse(c.baseURL)
+	targetParsed, err := url.Parse(target)
+	if err != nil {
+		return nil, "", err
+	}
+	sameHost := baseParsed != nil && strings.EqualFold(targetParsed.Hostname(), baseParsed.Hostname())
+
+	// Follow redirects for S3 presigned URLs, but strip Hark cookies when leaving Hark's host.
 	dlClient := &http.Client{
 		Timeout: 90 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("too many redirects")
+			}
+			if baseParsed != nil && !strings.EqualFold(req.URL.Hostname(), baseParsed.Hostname()) {
+				req.Header.Del("Cookie")
+				req.Header.Del("Referer")
+			}
+			return nil
+		},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, "", err
 	}
 	req.Header.Set("User-Agent", DefaultUserAgent)
-	req.Header.Set("Referer", c.baseURL+"/")
-	if ch := c.cookieHeader(); ch != "" {
-		req.Header.Set("Cookie", ch)
+	if sameHost {
+		req.Header.Set("Referer", c.baseURL+"/")
+		if ch := c.cookieHeader(); ch != "" {
+			req.Header.Set("Cookie", ch)
+		}
 	}
 	resp, err := dlClient.Do(req)
 	if err != nil {
@@ -901,8 +928,11 @@ func (c *Client) DownloadAttachment(ctx context.Context, downloadURL string, max
 	if parsed, _, err := mime.ParseMediaType(ct); err == nil && parsed != "" {
 		ct = parsed
 	}
-	if ct == "text/html" {
-		return nil, "", ErrAuth
+	if ct == "text/html" && resp.Request != nil && resp.Request.URL != nil {
+		p := strings.ToLower(resp.Request.URL.Path)
+		if strings.Contains(p, "/login") || strings.Contains(p, "/auth") {
+			return nil, "", ErrAuth
+		}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {

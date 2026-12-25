@@ -5,3 +5,5 @@ data/
 *.db-wal
 master.key
 hark-pool
+__pycache__/
+*.pyc
