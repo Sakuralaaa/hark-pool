@@ -6,39 +6,68 @@
     { id: "files:upload", label: "上传附件", defaultOn: true },
   ];
 
+  const ACTIVE_JOB_STATES = new Set(["queued", "pending", "running", "processing", "in_progress", "streaming"]);
+
   const ICONS = {
     grid: `<svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>`,
-    list: `<svg class="icon" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>`,
+    activity: `<svg class="icon" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>`,
     plus: `<svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>`,
     key: `<svg class="icon" viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6M15.5 7.5 19 11"/></svg>`,
     sliders: `<svg class="icon" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>`,
+    userPlus: `<svg class="icon" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>`,
     globe: `<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>`,
     refresh: `<svg class="icon" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>`,
     logout: `<svg class="icon" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>`,
     menu: `<svg class="icon" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>`,
-    copy: `<svg class="icon" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+    copy: `<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+    check: `<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>`,
     close: `<svg class="icon" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
     back: `<svg class="icon" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>`,
+    arrowRight: `<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M5 12h14M13 5l7 7-7 7"/></svg>`,
     arrowUp: `<svg class="icon" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>`,
-    file: `<svg class="icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`,
+    file: `<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`,
+    folder: `<svg class="icon" viewBox="0 0 24 24"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>`,
+    chat: `<svg class="icon" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`,
+    dots: `<svg class="icon" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg>`,
+    sun: `<svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`,
+    moon: `<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`,
+    search: `<svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>`,
   };
 
+  function getSavedTheme() {
+    try {
+      const t = localStorage.getItem("hark_theme");
+      if (t === "dark" || t === "light") return t;
+    } catch {}
+    return "light";
+  }
+
+  function applyTheme(t) {
+    state.theme = t;
+    document.documentElement.setAttribute("data-theme", t);
+    try { localStorage.setItem("hark_theme", t); } catch {}
+  }
+
   const state = {
+    theme: getSavedTheme(),
     initialized: false,
     authenticated: false,
     publicBaseUrl: "",
     view: "overview",
     viewId: null,
+    accountQuery: "",
     taskFilter: "",
     taskResultRaw: false,
     projectTab: "chat",
     accounts: [],
     overview: null,
+    overviewDigest: "",
     tasksList: [],
     accountDetail: null,
     accountEditTags: [],
     projectDetail: null,
     projectHistory: null,
+    chatPollUntil: 0,
     taskDetail: null,
     keys: [],
     lastCreatedKey: null,
@@ -47,8 +76,6 @@
     onboardMode: "browser",
     browserStatus: null,
     batchCookieResult: null,
-    overviewDigest: "",
-    chatPollUntil: 0,
     otpEmail: "",
     modalOpen: false,
     drawerOpen: false,
@@ -59,6 +86,12 @@
   let chatPollTimer = null;
   let copyStore = [];
   const $ = (sel, root = document) => root.querySelector(sel);
+
+  function registerCopy(text) {
+    const idx = copyStore.length;
+    copyStore.push(String(text ?? ""));
+    return idx;
+  }
 
   async function copyText(text) {
     const val = String(text ?? "");
@@ -79,12 +112,6 @@
     try { ok = document.execCommand("copy"); } catch {}
     ta.remove();
     return ok;
-  }
-
-  function registerCopy(text) {
-    const idx = copyStore.length;
-    copyStore.push(String(text ?? ""));
-    return idx;
   }
 
   function esc(str) {
@@ -108,35 +135,20 @@
       return `\x00TK${id}\x00`;
     };
 
-    // 1. Inline code (protect contents from further formatting)
     s = s.replace(/`([^`\n]+)`/g, (_, code) => stash(`<code>${code}</code>`));
-
-    // 2. Images ![alt](url)
     s = s.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, (_, alt, url) =>
       stash(`<img src="${url}" alt="${alt}" loading="lazy" />`)
     );
-
-    // 3. Links [text](url)
     s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, text, url) =>
       stash(`<a href="${url}" target="_blank" rel="noopener noreferrer">${text}</a>`)
     );
-
-    // 4. Bare URLs
     s = s.replace(/(^|[\s(（：:])(https?:\/\/[^\s<>()）\]'"，。；！？]+)/g, (_, pre, url) =>
       `${pre}${stash(`<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`)}`
     );
-
-    // 5. Bold (**...** and __...__)
     s = s.replace(/\*\*([^\n]+?)\*\*/g, "<strong>$1</strong>");
     s = s.replace(/__([^\n]+?)__/g, "<strong>$1</strong>");
-
-    // 6. Strikethrough (~~...~~)
     s = s.replace(/~~([^\n]+?)~~/g, "<del>$1</del>");
-
-    // 7. Italic (*...*)
     s = s.replace(/(^|[\s(（\[「【])\*([^*\n]+?)\*(?=[\s).,。，；：!！?？\]」】]|$)/g, "$1<em>$2</em>");
-
-    // Restore stashed HTML tokens
     s = s.replace(/\x00TK(\d+)\x00/g, (_, idx) => tokens[Number(idx)]);
     return s;
   }
@@ -146,7 +158,6 @@
     const text = String(md).replace(/\r\n/g, "\n").trim();
     if (!text) return "";
 
-    // Extract fenced code blocks (including unclosed trailing fence while streaming)
     const codeBlocks = [];
     let withPlaceholders = text.replace(/```([a-zA-Z0-9_+-]*)[ \t]*\n([\s\S]*?)```/g, (_, lang, code) => {
       const idx = codeBlocks.length;
@@ -169,10 +180,8 @@
     while (i < lines.length) {
       const line = lines[i];
       const trimmed = line.trim();
-
       if (!trimmed) { i++; continue; }
 
-      // Code block placeholder
       const cbMatch = trimmed.match(/^\x00CB(\d+)\x00$/);
       if (cbMatch) {
         const cb = codeBlocks[Number(cbMatch[1])];
@@ -187,14 +196,12 @@
         continue;
       }
 
-      // Horizontal rule
       if (/^([-*_])\1{2,}\s*$/.test(trimmed)) {
         out.push("<hr />");
         i++;
         continue;
       }
 
-      // Headings h1-h6
       const hMatch = trimmed.match(/^(#{1,6})\s+(.+)$/);
       if (hMatch) {
         const lvl = hMatch[1].length;
@@ -203,7 +210,6 @@
         continue;
       }
 
-      // Blockquote
       if (/^>\s?/.test(trimmed)) {
         const bqLines = [];
         while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
@@ -214,7 +220,6 @@
         continue;
       }
 
-      // Markdown Table
       if (trimmed.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
         const headers = splitTableRow(lines[i]);
         i += 2;
@@ -230,7 +235,6 @@
         continue;
       }
 
-      // Lists (unordered, ordered, task checkboxes, nested indentation)
       if (/^(\s*)([-*+]|\d+\.)\s+/.test(line)) {
         const parseList = (startIdx) => {
           const firstMatch = lines[startIdx].match(/^(\s*)([-*+]|\d+\.)\s+(.*)$/);
@@ -242,7 +246,6 @@
 
           while (j < lines.length) {
             if (!lines[j].trim()) {
-              // Allow a single blank line between list items of the same list
               if (j + 1 < lines.length && /^(\s*)([-*+]|\d+\.)\s+/.test(lines[j + 1])) {
                 const nm = lines[j + 1].match(/^(\s*)([-*+]|\d+\.)\s+/);
                 if (nm[1].length >= baseIndent && ordered === /^\d+\.$/.test(nm[2])) {
@@ -293,7 +296,6 @@
         continue;
       }
 
-      // Regular paragraph
       const para = [];
       while (i < lines.length) {
         const cur = lines[i];
@@ -311,10 +313,24 @@
     return `<div class="md-prose">${out.join("")}</div>`;
   }
 
+  // =========================================================================
+  // Formatting Helpers
+  // =========================================================================
   function fmtTime(ts) {
     if (!ts) return "—";
     const d = new Date(ts > 1e12 ? ts : ts * 1000);
     return d.toLocaleString("zh-CN", { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  }
+
+  function fmtRelTime(ts) {
+    if (!ts) return "—";
+    const ms = ts > 1e12 ? ts : ts * 1000;
+    const diff = Math.floor((Date.now() - ms) / 1000);
+    if (diff < 45) return "刚刚";
+    if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+    if (diff < 86400 * 7) return `${Math.floor(diff / 86400)} 天前`;
+    return fmtTime(ts);
   }
 
   function fmtBytes(n) {
@@ -390,29 +406,51 @@
     return `<span class="badge ${cls}">${esc(label)}</span>`;
   }
 
+  function statusDot(status) {
+    const cls = status === "done" || status === "running" || status === "healthy"
+      ? "ok"
+      : status === "awaiting_clarification" || status === "pending"
+      ? "warn"
+      : status === "failed" || status === "expired" || status === "error"
+      ? "err"
+      : "";
+    return `<span class="dot ${cls}"></span>`;
+  }
+
   function permLabel(id) {
     if (id === "tasks:submit") return "提交结果";
     return PERMISSIONS.find(p => p.id === id)?.label || id;
   }
 
-  function quotaBar(label, pct, used, limit) {
+  function quotaMini(label, pct, used, limit) {
     const p = Math.max(0, Math.min(100, Number(pct ?? 100)));
     const cls = p <= 10 ? "danger" : p <= 30 ? "warn" : "";
     const rem = Math.max(0, Number(limit || 0) - Number(used || 0));
     const exactTip = limit > 0 ? `剩余 ${rem.toLocaleString()} / 总额 ${Number(limit).toLocaleString()}` : `${p}%`;
-    const rightHtml = limit > 0
-      ? `<span class="quota-val" title="${esc(exactTip)}"><strong>${p}%</strong> · ${fmtTokens(rem)} / ${fmtTokens(limit)}</span>`
-      : `<span class="quota-val"><strong>${p}%</strong></span>`;
     return `
-      <div class="quota-block">
-        <div class="quota-row"><span>${esc(label)}</span>${rightHtml}</div>
+      <div title="${esc(exactTip)}">
+        <div class="quota-mini-head">
+          <span class="quota-mini-label">${esc(label)}</span>
+          <span class="quota-mini-pct">${p}%</span>
+        </div>
         <div class="progress"><div class="progress-fill ${cls}" style="width:${p}%"></div></div>
+        <div class="quota-mini-sub">${limit > 0 ? `${fmtTokens(rem)} / ${fmtTokens(limit)}` : "—"}</div>
       </div>
     `;
   }
 
   function currentOrigin() {
     return (state.publicBaseUrl || window.location.origin).replace(/\/+$/, "");
+  }
+
+  function isMsgActive(m) {
+    if (!m) return false;
+    if (m.is_streaming) return true;
+    if (m.job_status && ACTIVE_JOB_STATES.has(String(m.job_status).toLowerCase())) return true;
+    if (Array.isArray(m.tool_calls) && m.tool_calls.some(tc => tc.status && ACTIVE_JOB_STATES.has(String(tc.status).toLowerCase()))) {
+      return true;
+    }
+    return false;
   }
 
   // =========================================================================
@@ -453,18 +491,6 @@
 
   function stopChatPoll() {
     if (chatPollTimer) { clearInterval(chatPollTimer); chatPollTimer = null; }
-  }
-
-  const ACTIVE_JOB_STATES = new Set(["queued", "pending", "running", "processing", "in_progress", "streaming"]);
-
-  function isMsgActive(m) {
-    if (!m) return false;
-    if (m.is_streaming) return true;
-    if (m.job_status && ACTIVE_JOB_STATES.has(String(m.job_status).toLowerCase())) return true;
-    if (Array.isArray(m.tool_calls) && m.tool_calls.some(tc => tc.status && ACTIVE_JOB_STATES.has(String(tc.status).toLowerCase()))) {
-      return true;
-    }
-    return false;
   }
 
   function startChatPollIfNeeded() {
@@ -558,7 +584,7 @@
     }
   }
 
-  async function refreshSidebarAccounts() {
+  async function refreshAccountsCache() {
     try {
       const res = await api("/panel/api/accounts");
       state.accounts = res.accounts || [];
@@ -588,10 +614,10 @@
         if (state.overview.settings?.public_base_url) state.publicBaseUrl = state.overview.settings.public_base_url;
       } else if (view === "tasks") {
         const q = state.taskFilter ? `?status=${encodeURIComponent(state.taskFilter)}&limit=100` : "?limit=100";
-        const [tRes] = await Promise.all([api(`/panel/api/tasks${q}`), refreshSidebarAccounts()]);
+        const tRes = await api(`/panel/api/tasks${q}`);
         state.tasksList = tRes.tasks || [];
       } else if (view === "account") {
-        const [d] = await Promise.all([api(`/panel/api/accounts/${encodeURIComponent(id)}`), refreshSidebarAccounts()]);
+        const d = await api(`/panel/api/accounts/${encodeURIComponent(id)}`);
         state.accountDetail = d;
         state.accountEditTags = [...(d.account?.specialty || [])];
       } else if (view === "project") {
@@ -607,14 +633,14 @@
       } else if (view === "task") {
         state.taskDetail = await api(`/panel/api/tasks/${encodeURIComponent(id)}`);
       } else if (view === "keys") {
-        const [kRes] = await Promise.all([api("/panel/api/keys"), refreshSidebarAccounts()]);
+        const [kRes] = await Promise.all([api("/panel/api/keys"), refreshAccountsCache()]);
         state.keys = kRes.keys || [];
       } else if (view === "settings") {
-        const [s] = await Promise.all([api("/panel/api/settings"), refreshSidebarAccounts()]);
+        const s = await api("/panel/api/settings");
         state.settings = s;
         state.publicBaseUrl = s.public_base_url || "";
       } else if (view === "onboarding") {
-        const [bs] = await Promise.all([api("/panel/api/browser-login/status"), refreshSidebarAccounts()]);
+        const bs = await api("/panel/api/browser-login/status");
         state.browserStatus = bs;
         if (bs.active) startBrowserPoll();
       }
@@ -630,11 +656,17 @@
   }
 
   // =========================================================================
-  // Setup & Login
+  // Auth Pages
   // =========================================================================
+  function renderThemeToggleButton(id = "btn-theme-toggle") {
+    const isDark = state.theme === "dark";
+    return `<button type="button" class="theme-pill-btn" id="${id}" title="切换深浅色主题">${isDark ? ICONS.sun : ICONS.moon}<span>${isDark ? "浅色" : "深色"}</span></button>`;
+  }
+
   function renderSetup() {
     return `
       <div class="auth-wrap">
+        <div class="auth-theme-toggle">${renderThemeToggleButton("btn-auth-theme")}</div>
         <div class="auth-card">
           <div class="auth-mark"><span class="brand-mark">H</span>Hark Pool</div>
           <h1>初始化控制台</h1>
@@ -651,7 +683,7 @@
               <label>公网地址</label>
               <input type="text" id="setup-url" value="${esc(window.location.origin)}" placeholder="https://hark.example.com" />
             </div>
-            <button type="submit" class="btn btn-primary" style="width:100%;">进入控制台</button>
+            <button type="submit" class="btn btn-primary" style="width:100%;height:38px;">进入控制台</button>
           </form>
         </div>
       </div>
@@ -661,15 +693,16 @@
   function renderLogin() {
     return `
       <div class="auth-wrap">
+        <div class="auth-theme-toggle">${renderThemeToggleButton("btn-auth-theme")}</div>
         <div class="auth-card">
           <div class="auth-mark"><span class="brand-mark">H</span>Hark Pool</div>
-          <h1>登录</h1>
+          <h1>登录控制台</h1>
           <form id="login-form">
             <div class="form-group">
               <label>管理员密码</label>
               <input type="password" id="login-pw" required autofocus autocomplete="current-password" />
             </div>
-            <button type="submit" class="btn btn-primary" style="width:100%;">登录</button>
+            <button type="submit" class="btn btn-primary" style="width:100%;height:38px;">登录</button>
           </form>
         </div>
       </div>
@@ -677,134 +710,206 @@
   }
 
   // =========================================================================
-  // Shell
+  // Minimal Architectural Sidebar (No Account Expansion!)
   // =========================================================================
-  function pageTitle() {
-    if (state.view === "overview") return "概览";
-    if (state.view === "tasks") return "调用记录";
-    if (state.view === "account") return state.accountDetail?.account?.alias || "账号";
-    if (state.view === "project") return state.projectDetail?.project?.title || "项目";
-    if (state.view === "task") return state.taskDetail?.task?.title || "任务详情";
-    if (state.view === "onboarding") return "接入账号";
-    if (state.view === "keys") return "API 密钥";
-    if (state.view === "settings") return "设置";
-    return "Hark Pool";
+  function renderTopbarTitle() {
+    if (state.view === "overview") return `<h1 class="page-title">总览</h1>`;
+    if (state.view === "tasks") return `<h1 class="page-title">调用记录</h1>`;
+    if (state.view === "onboarding") return `<h1 class="page-title">接入账号</h1>`;
+    if (state.view === "keys") return `<h1 class="page-title">API 密钥</h1>`;
+    if (state.view === "settings") return `<h1 class="page-title">设置</h1>`;
+    if (state.view === "account") {
+      const name = state.accountDetail?.account?.alias || "账号详情";
+      return `<h1 class="page-title"><a href="#" data-nav="overview" class="muted" style="font-weight:500;">总览</a> <span class="breadcrumb-sep">/</span> ${esc(name)}</h1>`;
+    }
+    if (state.view === "project") {
+      const p = state.projectDetail?.project;
+      if (!p) return `<h1 class="page-title">项目</h1>`;
+      return `<h1 class="page-title"><a href="#" data-open-account="${esc(p.account_id)}" class="muted" style="font-weight:500;">${esc(p.account_alias)}</a> <span class="breadcrumb-sep">/</span> ${esc(p.title)}</h1>`;
+    }
+    if (state.view === "task") {
+      const title = state.taskDetail?.task?.title || "任务详情";
+      return `<h1 class="page-title"><a href="#" data-nav="tasks" class="muted" style="font-weight:500;">调用记录</a> <span class="breadcrumb-sep">/</span> ${esc(title)}</h1>`;
+    }
+    return `<h1 class="page-title">Hark Pool</h1>`;
   }
 
   function renderSidebar() {
-    const nav = (id, icon, label, badge = "") => `
-      <button class="nav-item ${state.view === id ? "active" : ""}" data-nav="${id}">
+    const isOverviewActive = state.view === "overview" || state.view === "account" || state.view === "project";
+    const isTasksActive = state.view === "tasks" || state.view === "task";
+    const awaiting = state.overview?.task_counts?.awaiting_clarification || 0;
+    const accCount = state.accounts.length;
+
+    const nav = (id, active, icon, label, badge = "") => `
+      <button class="nav-item ${active ? "active" : ""}" data-nav="${id}">
         <span class="nav-item-left">${icon}<span class="nav-item-label">${label}</span></span>
         ${badge}
       </button>
     `;
-    const awaiting = state.overview?.task_counts?.awaiting_clarification || 0;
-    const accItems = state.accounts.map(a => {
-      const dotCls = !a.enabled ? "" : a.status === "healthy" ? "ok" : a.status === "pending" ? "warn" : "err";
-      const act = state.view === "account" && state.viewId === a.id;
-      return `
-        <button class="nav-item ${act ? "active" : ""}" data-open-account="${esc(a.id)}">
-          <span class="nav-item-left">
-            <span class="dot ${dotCls}"></span>
-            <span class="nav-item-label">${esc(a.alias)}</span>
-          </span>
-          <span class="muted" style="font-size:11.5px;">${a.busy ? "忙" : `${a.daily_remaining_pct}%`}</span>
-        </button>
-      `;
-    }).join("");
 
     return `
       <div class="drawer-backdrop ${state.drawerOpen ? "open" : ""}" id="drawer-bg"></div>
       <aside class="sidebar ${state.drawerOpen ? "open" : ""}">
         <div class="brand" data-nav="overview">
-          <span class="brand-mark">H</span>
-          <span class="brand-title">Hark Pool</span>
+          <span class="brand-left">
+            <span class="brand-mark">H</span>
+            <span class="brand-title">Hark Pool</span>
+          </span>
         </div>
 
-        ${nav("overview", ICONS.grid, "概览")}
-        ${nav("tasks", ICONS.list, "调用记录", awaiting > 0 ? `<span class="badge badge-warn">${awaiting}</span>` : "")}
+        <div class="nav-section" style="padding-top:4px;"><span>工作台</span></div>
+        ${nav("overview", isOverviewActive, ICONS.grid, "总览", accCount > 0 ? `<span class="nav-quota-pill">${accCount}</span>` : "")}
+        ${nav("tasks", isTasksActive, ICONS.activity, "调用记录", awaiting > 0 ? `<span class="badge badge-warn">${awaiting}</span>` : "")}
 
-        <div class="nav-section">
-          <span>账号 (${state.accounts.length})</span>
-          <button class="nav-section-btn" data-nav="onboarding" title="接入账号">${ICONS.plus}</button>
-        </div>
-        ${accItems || `<div class="muted" style="padding:4px 10px;font-size:12px;">暂无账号</div>`}
-
-        <div class="nav-section"><span>系统</span></div>
-        ${nav("onboarding", ICONS.globe, "接入账号")}
-        ${nav("keys", ICONS.key, "API 密钥")}
-        ${nav("settings", ICONS.sliders, "设置")}
+        <div class="nav-section"><span>管理</span></div>
+        ${nav("onboarding", state.view === "onboarding", ICONS.userPlus, "接入账号")}
+        ${nav("keys", state.view === "keys", ICONS.key, "API 密钥")}
+        ${nav("settings", state.view === "settings", ICONS.sliders, "设置")}
 
         <div class="sidebar-footer">
-          <button class="nav-item" id="btn-logout"><span class="nav-item-left">${ICONS.logout}<span>退出</span></span></button>
+          <div class="sidebar-footer-row">
+            ${renderThemeToggleButton("btn-theme-toggle")}
+            <button type="button" class="theme-pill-btn" id="btn-logout" style="flex:0 0 auto;padding:0 11px;" title="退出登录">${ICONS.logout}</button>
+          </div>
         </div>
       </aside>
     `;
   }
 
   // =========================================================================
-  // Pages
+  // Overview Page (KPI Strip + Account Bento Cards + Linear Task Rows)
   // =========================================================================
   function renderOverview() {
     const data = state.overview;
-    if (!data) return `<div class="card muted">加载中...</div>`;
-    const accounts = data.accounts || [];
+    if (!data) return `<div class="loading-screen" style="min-height:300px;"><span class="boot-spinner"></span></div>`;
+    const allAccounts = data.accounts || [];
     const tasks = data.recent_tasks || [];
     const counts = data.task_counts || {};
-    const healthy = accounts.filter(a => a.status === "healthy" && a.enabled).length;
+    const healthy = allAccounts.filter(a => a.status === "healthy" && a.enabled).length;
+    const running = (counts.dispatched || 0) + (counts.running || 0);
 
-    const accGrid = accounts.length === 0
-      ? `<div class="card flex-between">
-          <span class="subtext">尚未接入 Hark 账号</span>
+    const q = state.accountQuery.trim().toLowerCase();
+    const accounts = q
+      ? allAccounts.filter(a =>
+          (a.alias || "").toLowerCase().includes(q) ||
+          (a.email || "").toLowerCase().includes(q) ||
+          (a.description || "").toLowerCase().includes(q) ||
+          (a.specialty || []).some(t => t.toLowerCase().includes(q))
+        )
+      : allAccounts;
+
+    const accGrid = allAccounts.length === 0
+      ? `<div class="panel-box flex-between">
+          <div>
+            <div style="font-weight:600;margin-bottom:2px;">还没有接入任何 Hark 账号</div>
+            <div class="muted" style="font-size:12.5px;">支持网页登录自动捕获、批量粘贴 Cookie 或邮箱验证码接入</div>
+          </div>
           <button class="btn btn-primary" data-nav="onboarding">${ICONS.plus}接入账号</button>
         </div>`
-      : `<div class="grid-3">${accounts.map(a => `
-          <div class="card clickable ${a.status === "expired" || a.status === "error" ? "expired-card" : ""}" data-open-account="${esc(a.id)}">
-            <div class="card-header" style="margin-bottom:10px;">
-              <div class="flex-gap" style="gap:10px;min-width:0;">
+      : accounts.length === 0
+      ? `<div class="panel-box row-empty">没有匹配「${esc(state.accountQuery)}」的账号</div>`
+      : `<div class="bento-grid">${accounts.map(a => `
+          <div class="acc-card ${a.status === "expired" || a.status === "error" ? "expired" : ""}" data-open-account="${esc(a.id)}">
+            <div class="acc-card-top">
+              <div class="flex-gap" style="gap:11px;min-width:0;flex:1;">
                 <div class="acc-avatar">${esc((a.alias || "H").slice(0, 1))}</div>
-                <div style="min-width:0;">
-                  <div style="font-size:14.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(a.alias)}</div>
+                <div style="min-width:0;flex:1;">
+                  <div style="font-size:14.5px;font-weight:600;letter-spacing:-0.015em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(a.alias)}</div>
                   <div class="muted" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(a.email || "—")}</div>
                 </div>
               </div>
               ${statusBadge(a.enabled ? a.status : "disabled")}
             </div>
 
-            ${a.description ? `<div class="subtext" style="font-size:12.5px;margin-bottom:9px;line-height:1.5;">${esc(a.description)}</div>` : ""}
-            ${(a.specialty || []).length ? `<div class="flex-gap" style="gap:5px;margin-bottom:10px;">${a.specialty.map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}
+            ${a.description ? `<div class="acc-desc">${esc(a.description)}</div>` : ""}
+            ${(a.specialty || []).length ? `<div class="flex-gap" style="gap:5px;margin-bottom:12px;">${a.specialty.map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}
 
-            <div class="flex-between muted" style="font-size:12px;">
-              <span>${esc(a.plan_name || "—")} · ${a.project_count || 0} 项目</span>
-              <span>${a.busy ? `<strong style="color:var(--warn);">运行中 (${a.active_tasks})</strong>` : "空闲"}</span>
+            <div class="acc-quotas">
+              ${quotaMini("日额度", a.daily_remaining_pct, a.daily_used, a.daily_limit)}
+              ${quotaMini("月度池", a.monthly_remaining_pct, a.monthly_used, a.monthly_limit)}
             </div>
 
-            ${quotaBar("日额度", a.daily_remaining_pct, a.daily_used, a.daily_limit)}
-            ${quotaBar("月度池", a.monthly_remaining_pct, a.monthly_used, a.monthly_limit)}
-
-            ${a.status === "expired" ? `
-              <div class="mt-12">
-                <button class="btn btn-primary btn-sm" data-browser-relogin="${esc(a.id)}" data-alias="${esc(a.alias)}">网页重新登录</button>
-              </div>` : ""}
+            <div class="acc-card-foot">
+              <div class="flex-gap" style="gap:8px;">
+                <span>${esc(a.plan_name || "—")}</span>
+                <span>·</span>
+                <span>${a.project_count || 0} 项目</span>
+                ${a.busy ? `<span class="badge badge-warn" style="padding:1px 6px;">运行中 ${a.active_tasks}</span>` : ""}
+              </div>
+              ${a.status === "expired"
+                ? `<button type="button" class="btn btn-primary btn-sm" data-browser-relogin="${esc(a.id)}" data-alias="${esc(a.alias)}">重登</button>`
+                : `<span class="acc-arrow">${ICONS.arrowRight}</span>`}
+            </div>
           </div>
         `).join("")}</div>`;
 
     return `
-      <div class="metrics">
-        <div class="metric"><div class="metric-label">可用账号</div><div class="metric-val">${healthy} <span class="muted" style="font-size:13px;font-weight:500;">/ ${accounts.length}</span></div></div>
-        <div class="metric"><div class="metric-label">执行中</div><div class="metric-val">${(counts.dispatched || 0) + (counts.running || 0)}</div></div>
-        <div class="metric"><div class="metric-label">排队 / 待澄清</div><div class="metric-val">${counts.queued || 0} / ${counts.awaiting_clarification || 0}</div></div>
-        <div class="metric"><div class="metric-label">已完成</div><div class="metric-val">${counts.done || 0}</div></div>
+      <div class="kpi-strip">
+        <div class="kpi-cell">
+          <div class="kpi-label"><span class="dot ok"></span>可用账号</div>
+          <div class="kpi-val">${healthy} <span class="kpi-sub">/ ${allAccounts.length}</span></div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">执行中</div>
+          <div class="kpi-val">${running}</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">排队 / 待澄清</div>
+          <div class="kpi-val">${counts.queued || 0} <span class="kpi-sub">/ ${counts.awaiting_clarification || 0}</span></div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">累计完成</div>
+          <div class="kpi-val">${counts.done || 0}</div>
+        </div>
+      </div>
+
+      <div class="section-head">
+        <h2 class="section-title">账号池 <span class="section-count">${allAccounts.length}</span></h2>
+        <div class="flex-gap">
+          ${allAccounts.length > 5 ? `
+            <div style="position:relative;width:200px;">
+              <input type="text" id="acc-search-input" value="${esc(state.accountQuery)}" placeholder="筛选账号 / 标签..." style="height:29px;padding:0 10px;font-size:12px;" />
+            </div>
+          ` : ""}
+          <button class="btn btn-primary btn-sm" data-nav="onboarding">${ICONS.plus}接入账号</button>
+        </div>
       </div>
 
       ${accGrid}
 
-      <div class="card mt-16">
-        <div class="card-header">
-          <h2 class="card-title">最近调用</h2>
-          <button class="btn btn-ghost btn-sm" data-nav="tasks">全部</button>
-        </div>
-        ${renderTasksTable(tasks)}
+      <div class="section-head">
+        <h2 class="section-title">最近调用</h2>
+        <button class="btn btn-ghost btn-sm" data-nav="tasks">全部记录 ${ICONS.arrowRight}</button>
+      </div>
+      ${renderTaskRowList(tasks.slice(0, 12))}
+    `;
+  }
+
+  function renderTaskRowList(tasks) {
+    if (!tasks || tasks.length === 0) {
+      return `<div class="row-list"><div class="row-empty">暂无调用记录</div></div>`;
+    }
+    return `
+      <div class="row-list">
+        ${tasks.map(t => `
+          <div class="row-item clickable" data-open-task="${esc(t.id)}">
+            <div class="row-main">
+              ${statusDot(t.status)}
+              <div class="row-text">
+                <div class="row-title">${esc(t.title)}</div>
+                <div class="row-sub">
+                  <span class="mono">${esc(t.id)}</span>
+                  ${t.assigned_account_alias ? `<span>·</span><span>${esc(t.assigned_account_alias)}</span>` : ""}
+                  ${t.assigned_project_title ? `<span>/</span><span>${esc(t.assigned_project_title)}</span>` : ""}
+                </div>
+              </div>
+            </div>
+            <div class="row-meta">
+              ${statusBadge(t.status)}
+              <span class="muted" style="font-size:12px;min-width:54px;text-align:right;" title="${esc(fmtTime(t.created_at))}">${fmtRelTime(t.created_at)}</span>
+            </div>
+          </div>
+        `).join("")}
       </div>
     `;
   }
@@ -819,172 +924,157 @@
       ["failed", "失败"],
     ];
     return `
-      <div class="card">
-        <div class="card-header">
-          <div class="seg-tabs">
-            ${filters.map(([v, label]) => `<button class="seg-tab ${state.taskFilter === v ? "active" : ""}" data-task-filter="${v}">${label}</button>`).join("")}
-          </div>
+      <div class="flex-between mb-12" style="margin-bottom:18px;">
+        <div class="seg-tabs">
+          ${filters.map(([v, label]) => `<button class="seg-tab ${state.taskFilter === v ? "active" : ""}" data-task-filter="${v}">${label}</button>`).join("")}
         </div>
-        ${renderTasksTable(state.tasksList)}
+        <span class="muted" style="font-size:12px;">共 ${state.tasksList.length} 条</span>
       </div>
+      ${renderTaskRowList(state.tasksList)}
     `;
   }
 
-  function renderTasksTable(tasks) {
-    if (!tasks || tasks.length === 0) {
-      return `<div class="muted" style="text-align:center;padding:32px 0;">暂无调用记录</div>`;
-    }
-    return `
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr><th>任务</th><th>状态</th><th>账号 / 项目</th><th>时间</th></tr>
-          </thead>
-          <tbody>
-            ${tasks.map(t => `
-              <tr class="clickable-row" data-open-task="${esc(t.id)}">
-                <td>
-                  <div style="font-weight:550;">${esc(t.title)}</div>
-                  <div class="muted mono" style="font-size:11.5px;">${esc(t.id)}</div>
-                </td>
-                <td>${statusBadge(t.status)}</td>
-                <td>
-                  <div>${esc(t.assigned_account_alias || "自动")}</div>
-                  <div class="muted" style="font-size:12px;">${esc(t.assigned_project_title || "—")}</div>
-                </td>
-                <td class="muted">${fmtTime(t.created_at)}</td>
-              </tr>
-            `).join("")}
-          </tbody>
-        </table>
-      </div>
-    `;
-  }
-
+  // =========================================================================
+  // Account Detail (Integrated Hero + 2-Column Studio Split)
+  // =========================================================================
   function renderAccountDetail() {
     const d = state.accountDetail;
-    if (!d) return `<div class="card muted">加载中...</div>`;
+    if (!d) return `<div class="loading-screen" style="min-height:300px;"><span class="boot-spinner"></span></div>`;
     const a = d.account;
     const allProjects = d.projects || [];
     const mainChat = allProjects.find(p => p.kind === "main");
     const projects = allProjects.filter(p => p.kind !== "main");
 
     return `
-      <div class="card ${a.status === "expired" ? "expired-card" : ""}">
-        <div class="flex-between">
-          <div class="flex-gap" style="gap:12px;">
-            <div class="acc-avatar" style="width:42px;height:42px;font-size:15.5px;">${esc((a.alias || "H").slice(0, 1))}</div>
-            <div>
-              <div class="flex-gap">
-                <strong style="font-size:16.5px;">${esc(a.alias)}</strong>
-                ${statusBadge(a.enabled ? a.status : "disabled")}
-                <span class="badge badge-neutral">${esc(a.plan_name || "—")}</span>
+      <div class="hero-header">
+        <div class="flex-gap" style="gap:14px;">
+          <div class="acc-avatar acc-avatar-lg">${esc((a.alias || "H").slice(0, 1))}</div>
+          <div>
+            <div class="flex-gap" style="gap:8px;">
+              <strong style="font-size:19px;letter-spacing:-0.025em;">${esc(a.alias)}</strong>
+              ${statusBadge(a.enabled ? a.status : "disabled")}
+              <span class="badge badge-neutral">${esc(a.plan_name || "—")}</span>
+            </div>
+            <div class="muted" style="font-size:12.5px;margin-top:4px;">
+              ${esc(a.email || "—")} · 最近保活 <span title="${esc(fmtTime(a.last_keepalive_at))}">${fmtRelTime(a.last_keepalive_at)}</span>
+            </div>
+            ${a.status_message && a.status !== "healthy" ? `<div style="color:var(--err);margin-top:5px;font-size:12.5px;">${esc(a.status_message)}</div>` : ""}
+          </div>
+        </div>
+        <div class="flex-gap">
+          <button class="btn btn-sm" data-acc-sync="${esc(a.id)}">${ICONS.refresh}同步项目</button>
+          <button class="btn btn-primary btn-sm" data-browser-relogin="${esc(a.id)}" data-alias="${esc(a.alias)}">${ICONS.globe}网页重登</button>
+          <div class="dropdown" id="acc-more-menu">
+            <button type="button" class="btn btn-icon btn-sm" data-dropdown-toggle="acc-more-menu" title="更多操作">${ICONS.dots}</button>
+            <div class="dropdown-menu">
+              <button type="button" class="dropdown-item" data-acc-keepalive="${esc(a.id)}">刷新配额与会话</button>
+              <button type="button" class="dropdown-item" id="btn-cookie-relogin">粘贴更新 Cookie</button>
+              <button type="button" class="dropdown-item" id="btn-toggle-enable">${a.enabled ? "暂停该账号接活" : "重新启用账号"}</button>
+              <div class="dropdown-sep"></div>
+              <button type="button" class="dropdown-item danger" id="btn-delete-acc">移除账号</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="split-studio">
+        <div>
+          ${mainChat ? `
+            <div class="main-chat-banner" data-open-project="${esc(mainChat.id)}">
+              <div class="flex-gap" style="gap:11px;min-width:0;">
+                ${ICONS.chat}
+                <div style="min-width:0;">
+                  <div class="flex-gap" style="gap:7px;">
+                    <strong style="font-size:13.5px;">${esc(mainChat.title)}</strong>
+                    <span class="badge badge-neutral" style="padding:1px 6px;font-size:11px;">主聊天</span>
+                  </div>
+                  <div class="muted mono" style="font-size:11.5px;margin-top:2px;">${esc(mainChat.hark_conversation_id)}</div>
+                </div>
               </div>
-              <div class="muted" style="font-size:12.5px;margin-top:3px;">${esc(a.email || "—")} · 保活 ${fmtTime(a.last_keepalive_at)}</div>
-              ${a.status_message && a.status !== "healthy" ? `<div style="color:var(--err);margin-top:4px;font-size:12.5px;">${esc(a.status_message)}</div>` : ""}
+              <span class="muted flex-gap" style="font-size:12.5px;">进入对话 ${ICONS.arrowRight}</span>
+            </div>
+          ` : ""}
+
+          <div class="section-head">
+            <h3 class="section-title">项目工作区 <span class="section-count">${projects.length}</span></h3>
+            <button class="btn btn-sm" id="btn-new-project">${ICONS.plus}新建项目</button>
+          </div>
+
+          <div class="row-list">
+            ${projects.length === 0
+              ? `<div class="row-empty">暂无项目，点击右上角「新建项目」或「同步项目」</div>`
+              : projects.map(p => `
+                <div class="row-item clickable" data-open-project="${esc(p.id)}">
+                  <div class="row-main">
+                    <span class="muted">${ICONS.folder}</span>
+                    <div class="row-text">
+                      <div class="flex-gap" style="gap:7px;">
+                        <span class="row-title">${esc(p.title)}</span>
+                        ${(p.role_tags || []).map(t => `<span class="tag">${esc(t)}</span>`).join("")}
+                      </div>
+                      <div class="row-sub">
+                        <span class="mono">${esc(p.hark_conversation_id)}</span>
+                        <span>·</span>
+                        <span>${p.task_count || 0} 次任务</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="row-meta">
+                    ${p.archived ? `<span class="badge badge-neutral">归档</span>` :
+                      p.busy_task_id ? `<span class="badge badge-warn">运行中</span>` :
+                      `<span class="badge badge-ok">空闲</span>`}
+                    <button type="button" class="btn btn-ghost btn-sm" data-edit-tags="${esc(p.id)}" data-title="${esc(p.title)}" data-current-tags="${esc((p.role_tags||[]).join(","))}">标签</button>
+                  </div>
+                </div>
+              `).join("")}
+          </div>
+        </div>
+
+        <div class="inspector-col">
+          <div class="inspector-card">
+            <div class="inspector-title"><span>配额余量</span><span class="muted" style="font-weight:500;">${esc(a.plan_name || "")}</span></div>
+            <div style="display:flex;flex-direction:column;gap:14px;">
+              ${quotaMini("今日剩余", a.daily_remaining_pct, a.daily_used, a.daily_limit)}
+              ${quotaMini("月度总量", a.monthly_remaining_pct, a.monthly_used, a.monthly_limit)}
             </div>
           </div>
-          <div class="flex-gap">
-            <button class="btn btn-sm" data-browser-relogin="${esc(a.id)}" data-alias="${esc(a.alias)}">${ICONS.globe}网页重登</button>
-            <button class="btn btn-sm" id="btn-cookie-relogin">贴 Cookie</button>
-            <button class="btn btn-sm" data-acc-sync="${esc(a.id)}">同步项目</button>
-            <button class="btn btn-sm" data-acc-keepalive="${esc(a.id)}">刷新额度</button>
-            <button class="btn btn-sm" id="btn-toggle-enable">${a.enabled ? "暂停" : "启用"}</button>
-            <button class="btn btn-danger btn-sm" id="btn-delete-acc">删除</button>
-          </div>
-        </div>
-        <div class="grid-2 mt-12">
-          <div>${quotaBar("日额度", a.daily_remaining_pct, a.daily_used, a.daily_limit)}</div>
-          <div>${quotaBar("月度池", a.monthly_remaining_pct, a.monthly_used, a.monthly_limit)}</div>
-        </div>
-      </div>
 
-      <div class="card">
-        <div class="card-header">
-          <h3 class="card-title">账号定位与用途</h3>
-          <button class="btn btn-primary btn-sm" id="btn-save-profile">保存</button>
-        </div>
-        <div class="form-row">
-          <div class="form-group">
-            <label>显示名称</label>
-            <input type="text" id="acc-alias-input" value="${esc(a.alias)}" />
-          </div>
-          <div class="form-group">
-            <label>能力标签（回车添加）</label>
-            <div class="tag-input-wrap" id="acc-tags-box">
-              ${state.accountEditTags.map(t => `<span class="tag">${esc(t)}<button type="button" class="tag-remove" data-rm-acctag="${esc(t)}">×</button></span>`).join("")}
-              <input type="text" id="acc-tag-new" placeholder="生图、coding、审阅、创意、搜集..." />
+          <div class="inspector-card">
+            <div class="inspector-title">
+              <span>Agent 调度画像</span>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-save-profile">保存</button>
+            </div>
+            <div class="form-group">
+              <label>显示名称</label>
+              <input type="text" id="acc-alias-input" value="${esc(a.alias)}" />
+            </div>
+            <div class="form-group">
+              <label>能力标签（回车添加）</label>
+              <div class="tag-input-wrap" id="acc-tags-box"></div>
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label>用途说明</label>
+              <textarea id="acc-desc-input" rows="3" style="min-height:76px;" placeholder="例如：专攻生图与代码审阅，Agent 调度时会直接读取">${esc(a.description || "")}</textarea>
             </div>
           </div>
-        </div>
-        <div class="form-group" style="margin-bottom:0;">
-          <label>用途说明</label>
-          <textarea id="acc-desc-input" rows="2" style="min-height:64px;" placeholder="描述这个账号适合处理什么任务，Agent 调度时会直接读取">${esc(a.description || "")}</textarea>
-        </div>
-      </div>
-
-      ${mainChat ? `
-        <div class="card clickable" data-open-project="${esc(mainChat.id)}">
-          <div class="flex-between">
-            <div class="flex-gap">
-              <span class="badge badge-neutral">主聊天</span>
-              <strong>${esc(mainChat.title)}</strong>
-              <span class="muted mono" style="font-size:12px;">${esc(mainChat.hark_conversation_id)}</span>
-            </div>
-            <span class="muted" style="font-size:12.5px;">进入对话 →</span>
-          </div>
-        </div>
-      ` : ""}
-
-      <div class="card">
-        <div class="card-header">
-          <h3 class="card-title">项目 (${projects.length})</h3>
-          <button class="btn btn-sm" id="btn-new-project">${ICONS.plus}新建项目</button>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th>项目</th><th>标签</th><th>状态</th><th>任务数</th><th>操作</th></tr>
-            </thead>
-            <tbody>
-              ${projects.length === 0 ? `<tr><td colspan="5" class="muted" style="text-align:center;padding:24px;">暂无项目</td></tr>` :
-                projects.map(p => `
-                  <tr class="clickable-row" data-open-project="${esc(p.id)}">
-                    <td>
-                      <div style="font-weight:550;">${esc(p.title)}</div>
-                      <div class="muted mono" style="font-size:11.5px;">${esc(p.hark_conversation_id)}</div>
-                    </td>
-                    <td>
-                      ${(p.role_tags || []).length ? p.role_tags.map(t => `<span class="tag">${esc(t)}</span>`).join("") : `<span class="muted">—</span>`}
-                    </td>
-                    <td>
-                      ${p.archived ? `<span class="badge badge-neutral">归档</span>` :
-                        p.busy_task_id ? `<span class="badge badge-warn">运行中</span>` :
-                        `<span class="badge badge-ok">空闲</span>`}
-                    </td>
-                    <td>${p.task_count || 0}</td>
-                    <td>
-                      <button class="btn btn-sm" data-edit-tags="${esc(p.id)}" data-title="${esc(p.title)}" data-current-tags="${esc((p.role_tags||[]).join(","))}">标签</button>
-                    </td>
-                  </tr>
-                `).join("")}
-            </tbody>
-          </table>
         </div>
       </div>
     `;
   }
 
+  // =========================================================================
+  // Project Detail (Full-Bleed Editorial Chat Workspace)
+  // =========================================================================
   function buildChatMessagesHtml() {
     if (!state.projectHistory) {
-      return `<div class="muted" style="text-align:center;padding:56px 0;">加载对话中...</div>`;
+      return `<div class="loading-screen" style="min-height:260px;"><span class="boot-spinner"></span></div>`;
     }
     if (state.projectHistory.error) {
       return `<div class="banner banner-err">${esc(state.projectHistory.error)}</div>`;
     }
     const msgs = state.projectHistory.filter(m => (m.content && m.content.trim()) || (m.attachments && m.attachments.length > 0));
     if (msgs.length === 0) {
-      return `<div class="muted" style="text-align:center;padding:64px 0;">暂无对话消息</div>`;
+      return `<div class="row-empty" style="padding:72px 0;">暂无对话记录，可以直接在下方发消息给 Hark</div>`;
     }
     return msgs.map(m => {
       const isUser = m.role === "user";
@@ -998,7 +1088,7 @@
               ${renderMarkdown(m.content || "")}
               ${attHtml}
             </div>
-            <div class="msg-user-time">${fmtTime(m.timestamp)}</div>
+            <div class="msg-user-time" title="${esc(fmtTime(m.timestamp))}">${fmtRelTime(m.timestamp)}</div>
           </div>
         `;
       }
@@ -1006,11 +1096,11 @@
       return `
         <div class="msg-row assistant">
           <div class="msg-avatar">H</div>
-          <div class="msg-assistant-wrap">
+          <div class="msg-assistant-body">
             <div class="msg-assistant-head">
               <div class="msg-assistant-meta">
                 <strong>Hark</strong>
-                ${isMsgActive(m) ? `<span class="streaming-pill">生成中</span>` : `<span>${fmtTime(m.timestamp)}</span>`}
+                ${isMsgActive(m) ? `<span class="streaming-pill">生成中</span>` : `<span title="${esc(fmtTime(m.timestamp))}">${fmtRelTime(m.timestamp)}</span>`}
               </div>
               <button type="button" class="msg-copy-btn" data-copy-id="${copyId}">${ICONS.copy}复制</button>
             </div>
@@ -1024,84 +1114,80 @@
 
   function renderProjectDetail() {
     const d = state.projectDetail;
-    if (!d) return `<div class="card muted">加载中...</div>`;
+    if (!d) return `<div class="loading-screen" style="min-height:300px;"><span class="boot-spinner"></span></div>`;
     const p = d.project;
     const tasks = d.tasks || [];
     const files = d.files || [];
 
-    const toolbar = `
-      <div class="project-toolbar">
-        <div class="project-toolbar-left">
-          <button class="btn btn-sm" data-open-account="${esc(p.account_id)}">${ICONS.back}${esc(p.account_alias)}</button>
+    const bar = `
+      <div class="chat-topbar-bar">
+        <div class="flex-gap" style="gap:10px;">
+          <button class="btn btn-ghost btn-sm" data-open-account="${esc(p.account_id)}">${ICONS.back}${esc(p.account_alias)}</button>
           <div class="seg-tabs">
             <button class="seg-tab ${state.projectTab === "chat" ? "active" : ""}" data-proj-tab="chat">对话</button>
             <button class="seg-tab ${state.projectTab === "tasks" ? "active" : ""}" data-proj-tab="tasks">任务 (${tasks.length})</button>
             <button class="seg-tab ${state.projectTab === "files" ? "active" : ""}" data-proj-tab="files">文件 (${files.length})</button>
           </div>
+          ${(p.role_tags || []).map(t => `<span class="tag">${esc(t)}</span>`).join("")}
         </div>
         <div class="flex-gap">
-          ${p.kind !== "main" ? `<button class="btn btn-sm" data-edit-tags="${esc(p.id)}" data-title="${esc(p.title)}" data-current-tags="${esc((p.role_tags||[]).join(","))}">标签</button>` : ""}
-          ${p.kind !== "main" ? `<button class="btn btn-sm" id="btn-rotate-project">轮换</button>` : ""}
-          ${p.kind !== "main" ? `<button class="btn btn-danger btn-sm" id="btn-archive-project">${p.archived ? "恢复" : "归档"}</button>` : ""}
+          <button class="btn btn-ghost btn-sm" id="btn-refresh-history">${ICONS.refresh}刷新</button>
+          ${p.kind !== "main" ? `
+            <div class="dropdown" id="proj-more-menu">
+              <button type="button" class="btn btn-icon btn-sm" data-dropdown-toggle="proj-more-menu" title="项目操作">${ICONS.dots}</button>
+              <div class="dropdown-menu">
+                <button type="button" class="dropdown-item" data-edit-tags="${esc(p.id)}" data-title="${esc(p.title)}" data-current-tags="${esc((p.role_tags||[]).join(","))}">编辑标签</button>
+                <button type="button" class="dropdown-item" id="btn-rotate-project">轮换到新项目</button>
+                <div class="dropdown-sep"></div>
+                <button type="button" class="dropdown-item danger" id="btn-archive-project">${p.archived ? "取消归档" : "归档项目"}</button>
+              </div>
+            </div>
+          ` : ""}
         </div>
       </div>
     `;
 
     if (state.projectTab === "tasks") {
       return `
-        ${toolbar}
-        <div class="card">
-          <div class="card-header">
-            <h3 class="card-title">关联任务 (${tasks.length})</h3>
-          </div>
-          ${tasks.length === 0 ? `<div class="muted" style="text-align:center;padding:28px 0;">暂无任务记录</div>` :
-            `<div class="table-wrap"><table>
-              <thead><tr><th>任务</th><th>状态</th><th>时间</th></tr></thead>
-              <tbody>${tasks.map(t => `<tr class="clickable-row" data-open-task="${esc(t.id)}"><td><div style="font-weight:550;">${esc(t.title)}</div><div class="muted mono" style="font-size:11.5px;">${esc(t.id)}</div></td><td>${statusBadge(t.status)}</td><td class="muted">${fmtTime(t.created_at)}</td></tr>`).join("")}</tbody>
-            </table></div>`}
+        ${bar}
+        <div class="content">
+          <div class="section-head"><h3 class="section-title">关联任务 <span class="section-count">${tasks.length}</span></h3></div>
+          ${renderTaskRowList(tasks)}
         </div>
       `;
     }
 
     if (state.projectTab === "files") {
       return `
-        ${toolbar}
-        <div class="card">
-          <div class="card-header">
-            <h3 class="card-title">产出文件 (${files.length})</h3>
-          </div>
-          ${files.length === 0 ? `<div class="muted" style="text-align:center;padding:28px 0;">暂无产出文件</div>` :
-            files.map(f => `
-              <div class="flex-between" style="padding:11px 0;border-bottom:1px solid var(--border);">
-                <div>
-                  <div style="font-weight:550;">${esc(f.original_name)}</div>
-                  <div class="muted" style="font-size:12px;">${fmtBytes(f.size_bytes)} · ${fmtTime(f.created_at)}</div>
+        ${bar}
+        <div class="content">
+          <div class="section-head"><h3 class="section-title">产出文件 <span class="section-count">${files.length}</span></h3></div>
+          <div class="row-list">
+            ${files.length === 0 ? `<div class="row-empty">暂无产出文件</div>` :
+              files.map(f => `
+                <div class="row-item">
+                  <div class="row-main">
+                    <span class="muted">${ICONS.file}</span>
+                    <div class="row-text">
+                      <div class="row-title">${esc(f.original_name)}</div>
+                      <div class="row-sub"><span>${fmtBytes(f.size_bytes)}</span><span>·</span><span>${fmtTime(f.created_at)}</span></div>
+                    </div>
+                  </div>
+                  <a class="btn btn-sm" href="${esc(f.download_url)}" target="_blank">下载</a>
                 </div>
-                <a class="btn btn-sm" href="${esc(f.download_url)}" target="_blank">下载</a>
-              </div>
-            `).join("")}
+              `).join("")}
+          </div>
         </div>
       `;
     }
 
     const historyHtml = buildChatMessagesHtml();
-
     return `
-      ${toolbar}
-      <div class="chat-shell">
-        <div class="chat-header">
-          <div class="chat-header-title">
-            <strong>${esc(p.title)}</strong>
-            ${p.kind === "main" ? `<span class="badge badge-neutral">主聊天</span>` : ""}
-            ${(p.role_tags || []).map(t => `<span class="tag">${esc(t)}</span>`).join("")}
-          </div>
-          <button class="btn btn-ghost btn-sm" id="btn-refresh-history">${ICONS.refresh}刷新</button>
-        </div>
-
+      ${bar}
+      <div class="chat-viewport">
         <div class="chat-stream" id="chat-stream">
           <div class="chat-column">${historyHtml}</div>
         </div>
-
         <div class="chat-composer-area">
           <form id="manual-msg-form" class="chat-composer">
             <textarea id="manual-msg-input" rows="1" placeholder="给 Hark 发消息..."></textarea>
@@ -1115,9 +1201,12 @@
     `;
   }
 
+  // =========================================================================
+  // Task Detail
+  // =========================================================================
   function renderTaskDetail() {
     const d = state.taskDetail;
-    if (!d) return `<div class="card muted">加载中...</div>`;
+    if (!d) return `<div class="loading-screen" style="min-height:300px;"><span class="boot-spinner"></span></div>`;
     const t = d.task;
     const events = d.events || [];
     const files = d.files || [];
@@ -1125,43 +1214,44 @@
     const resultCopyId = resultBody ? registerCopy(resultBody) : -1;
 
     return `
-      <div class="flex-between mb-12">
-        <button class="btn btn-sm" data-nav="tasks">${ICONS.back}调用记录</button>
+      <div class="hero-header">
+        <div>
+          <div class="flex-gap" style="gap:9px;">
+            <strong style="font-size:19px;letter-spacing:-0.025em;">${esc(t.title)}</strong>
+            ${statusBadge(t.status)}
+          </div>
+          <div class="muted mt-8" style="font-size:12.5px;">
+            <span class="mono">${esc(t.id)}</span>
+            · ${esc(t.assigned_account_alias || "自动路由")}
+            ${t.assigned_project_id ? `· <a href="#" class="link-underline" data-open-project="${esc(t.assigned_project_id)}">${esc(t.assigned_project_title)}</a>` : ""}
+            · ${fmtTime(t.created_at)}
+          </div>
+        </div>
         <div class="flex-gap">
           ${(t.status === "failed" || t.status === "cancelled") ? `<button class="btn btn-primary btn-sm" id="btn-retry-task">重试</button>` : ""}
-          ${(!["done", "failed", "cancelled"].includes(t.status)) ? `<button class="btn btn-danger btn-sm" id="btn-cancel-task">取消</button>` : ""}
+          ${(!["done", "failed", "cancelled"].includes(t.status)) ? `<button class="btn btn-danger btn-sm" id="btn-cancel-task">取消任务</button>` : ""}
         </div>
       </div>
 
-      <div class="card">
-        <div class="flex-gap">
-          <strong style="font-size:17px;letter-spacing:-0.02em;">${esc(t.title)}</strong>
-          ${statusBadge(t.status)}
-        </div>
-        <div class="muted mt-8" style="font-size:12.5px;">
-          <span class="mono">${esc(t.id)}</span> · ${esc(t.assigned_account_alias || "—")} ·
-          ${t.assigned_project_id ? `<a href="#" data-open-project="${esc(t.assigned_project_id)}">${esc(t.assigned_project_title)}</a>` : "—"}
-        </div>
-        ${t.error_message ? `<div class="banner banner-err mt-12" style="margin-bottom:0;">${esc(t.error_message)}</div>` : ""}
-      </div>
+      ${t.error_message ? `<div class="banner banner-err">${esc(t.error_message)}</div>` : ""}
 
       ${t.status === "awaiting_clarification" ? `
         <div class="banner banner-warn">
           <div style="font-weight:600;color:var(--warn);margin-bottom:8px;">等待澄清</div>
           <div class="mb-12">${renderMarkdown(t.clarification_question)}</div>
           <form id="clarify-form" class="flex-gap">
-            <input type="text" id="clarify-input" required placeholder="输入答复..." style="flex:1;" />
+            <input type="text" id="clarify-input" required placeholder="输入答复继续对话..." style="flex:1;" />
             <button type="submit" class="btn btn-primary">回复</button>
           </form>
         </div>
       ` : ""}
 
-      <div class="grid-2" style="grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr);">
+      <div class="split-studio">
         <div>
           ${resultBody ? `
-            <div class="card">
-              <div class="card-header">
-                <h3 class="card-title">返回结果</h3>
+            <div class="panel-box">
+              <div class="flex-between mb-12" style="padding-bottom:12px;border-bottom:1px solid var(--border-subtle);">
+                <strong style="font-size:13.5px;">返回结果</strong>
                 <div class="flex-gap">
                   <div class="seg-tabs">
                     <button type="button" class="seg-tab ${!state.taskResultRaw ? "active" : ""}" data-result-mode="md">阅读</button>
@@ -1174,122 +1264,51 @@
             </div>
           ` : ""}
 
-          <div class="card">
-            <h3 class="card-title mb-12">任务简报</h3>
+          <div class="panel-box subtle">
+            <div style="font-size:12.5px;font-weight:600;color:var(--ink-2);margin-bottom:10px;">任务简报</div>
             ${renderMarkdown(t.brief)}
-            ${files.length ? `
-              <h3 class="card-title mt-16 mb-12">文件 (${files.length})</h3>
+          </div>
+
+          ${files.length ? `
+            <div class="section-head"><h3 class="section-title">产出文件 <span class="section-count">${files.length}</span></h3></div>
+            <div class="row-list">
               ${files.map(f => `
-                <div class="flex-between" style="padding:8px 0;border-bottom:1px solid var(--border);">
-                  <span>${esc(f.original_name)} <span class="muted">(${fmtBytes(f.size_bytes)})</span></span>
+                <div class="row-item">
+                  <div class="row-main">
+                    <span class="muted">${ICONS.file}</span>
+                    <div class="row-text">
+                      <div class="row-title">${esc(f.original_name)}</div>
+                      <div class="row-sub">${fmtBytes(f.size_bytes)}</div>
+                    </div>
+                  </div>
                   <a class="btn btn-sm" href="${esc(f.download_url)}" target="_blank">下载</a>
                 </div>
               `).join("")}
-            ` : ""}
-          </div>
+            </div>
+          ` : ""}
         </div>
 
-        <div class="card" style="align-self:start;">
-          <h3 class="card-title mb-12">时间线</h3>
-          <div class="timeline">
-            ${events.map(ev => `
-              <div class="timeline-item">
-                <div style="font-weight:550;font-size:13px;">${esc(ev.event_type)}</div>
-                <div class="subtext" style="font-size:12px;">${esc(ev.detail)}</div>
-                <div class="timeline-time">${fmtTime(ev.created_at)}</div>
-              </div>
-            `).join("")}
+        <div class="inspector-col">
+          <div class="inspector-card">
+            <div class="inspector-title"><span>执行时间线</span></div>
+            <div class="timeline">
+              ${events.map(ev => `
+                <div class="timeline-item">
+                  <div style="font-weight:550;font-size:12.5px;">${esc(ev.event_type)}</div>
+                  <div class="subtext" style="font-size:12px;">${esc(ev.detail)}</div>
+                  <div class="timeline-time">${fmtTime(ev.created_at)}</div>
+                </div>
+              `).join("")}
+            </div>
           </div>
         </div>
       </div>
     `;
   }
 
-  function renderOnboarding() {
-    const bs = state.browserStatus || { available: false, active: false };
-    return `
-      <div class="card">
-        <div class="card-header">
-          <div class="seg-tabs">
-            <button class="seg-tab ${state.onboardMode === "browser" ? "active" : ""}" data-onboard-mode="browser">网页登录</button>
-            <button class="seg-tab ${state.onboardMode === "cookie" ? "active" : ""}" data-onboard-mode="cookie">Cookie 导入</button>
-            <button class="seg-tab ${state.onboardMode === "otp" ? "active" : ""}" data-onboard-mode="otp">邮箱 OTP</button>
-          </div>
-        </div>
-
-        ${state.onboardMode === "browser" ? (
-          bs.active ? `
-            <div class="vnc-shell">
-              <div class="vnc-bar">
-                <form id="vnc-paste-form" class="flex-gap" style="flex:1;min-width:220px;">
-                  <input type="text" id="vnc-paste-input" placeholder="先点画面输入框，再把邮箱/密码/验证码贴这里填入" style="height:29px;font-size:12.5px;flex:1;max-width:360px;" />
-                  <button type="submit" class="btn btn-sm">填入</button>
-                  <button type="button" class="btn btn-sm" id="btn-vnc-clip">读取剪贴板填入</button>
-                </form>
-                <button type="button" class="btn btn-danger btn-sm" id="btn-stop-browser">关闭窗口</button>
-              </div>
-              <iframe class="vnc-frame" src="${esc(bs.vnc_url)}" allow="clipboard-read; clipboard-write"></iframe>
-            </div>
-          ` : `
-            <form id="browser-start-form" style="max-width:440px;">
-              <div class="form-group">
-                <label>账号名称（可选，留空自动按邮箱命名）</label>
-                <input type="text" id="brw-alias" placeholder="例如：主力号 / 生图号 / 代码号" />
-              </div>
-              <button type="submit" class="btn btn-primary" id="btn-start-browser" ${!bs.available ? "disabled" : ""}>
-                ${ICONS.globe}${bs.available ? "打开 Hark 登录窗口" : "容器未启用远程浏览器"}
-              </button>
-            </form>
-          `
-        ) : state.onboardMode === "cookie" ? `
-          <form id="cookie-import-form" style="max-width:640px;">
-            <div class="form-group">
-              <div class="flex-between" style="margin-bottom:5px;">
-                <label style="margin:0;">Session Token / Cookie（每行一条，支持批量）</label>
-                <span class="muted" id="imp-cookie-count" style="font-size:11.5px;">0 条</span>
-              </div>
-              <textarea id="imp-cookie" rows="7" class="mono" style="min-height:150px;font-size:12.5px;" required placeholder="每行一条 __Secure-hark.session_token 或完整 Cookie 头&#10;支持一次粘贴多条，自动去重并跳过已有账号"></textarea>
-            </div>
-            <div class="form-group" style="max-width:340px;">
-              <label>账号名称（可选，仅单条时生效，多条自动按邮箱命名）</label>
-              <input type="text" id="imp-alias" placeholder="留空自动按邮箱命名" />
-            </div>
-            <button type="submit" class="btn btn-primary" id="btn-imp-cookie">批量校验并接入</button>
-          </form>
-          ${state.batchCookieResult ? renderBatchCookieResult(state.batchCookieResult) : ""}
-        ` : `
-          <form id="otp-req-form" style="max-width:560px;">
-            <div class="form-row">
-              <div class="form-group">
-                <label>邮箱</label>
-                <input type="email" id="otp-email" required value="${esc(state.otpEmail)}" placeholder="you@example.com" />
-              </div>
-              <div class="form-group">
-                <label>Turnstile Token（可选）</label>
-                <input type="text" id="otp-captcha" />
-              </div>
-            </div>
-            <button type="submit" class="btn">发送验证码</button>
-          </form>
-          <hr style="border:none;border-top:1px solid var(--border);margin:18px 0;" />
-          <form id="otp-verify-form" style="max-width:560px;">
-            <div class="form-row">
-              <div class="form-group">
-                <label>验证码</label>
-                <input type="text" id="otp-code" required placeholder="6 位 OTP" />
-              </div>
-              <div class="form-group">
-                <label>账号名称（可选）</label>
-                <input type="text" id="otp-alias" placeholder="留空自动按邮箱命名" />
-              </div>
-            </div>
-            <button type="submit" class="btn btn-primary">验证并接入</button>
-          </form>
-        `}
-      </div>
-    `;
-  }
-
+  // =========================================================================
+  // Onboarding (Centered Studio Panel / Full-Width macOS Browser Frame)
+  // =========================================================================
   function renderBatchCookieResult(res) {
     const statusMap = {
       imported: ["badge-ok", "已接入"],
@@ -1298,10 +1317,10 @@
       failed: ["badge-err", "失败"],
     };
     return `
-      <div class="mt-16" style="padding-top:16px;border-top:1px solid var(--border);">
-        <div class="flex-between mb-12">
+      <div class="mt-16">
+        <div class="section-head">
           <div class="flex-gap">
-            <strong style="font-size:13.5px;">导入结果</strong>
+            <span class="section-title">导入结果</span>
             <span class="badge badge-ok">新增 ${res.imported || 0}</span>
             ${(res.skipped_existing || 0) > 0 ? `<span class="badge badge-neutral">已有跳过 ${res.skipped_existing}</span>` : ""}
             ${(res.skipped_duplicate || 0) > 0 ? `<span class="badge badge-neutral">重复跳过 ${res.skipped_duplicate}</span>` : ""}
@@ -1309,33 +1328,133 @@
           </div>
           <span class="muted" style="font-size:12px;">共 ${res.total || 0} 条</span>
         </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th style="width:64px;">行号</th><th style="width:110px;">结果</th><th>账号 / 邮箱</th><th>说明</th></tr>
-            </thead>
-            <tbody>
-              ${(res.items || []).map(it => {
-                const [cls, lbl] = statusMap[it.status] || ["badge-neutral", it.status];
-                const accCell = it.account_id
-                  ? `<a href="#" data-open-account="${esc(it.account_id)}" style="font-weight:550;">${esc(it.account_alias || it.email || it.account_id)}</a>${it.email ? `<div class="muted" style="font-size:11.5px;">${esc(it.email)}</div>` : ""}`
-                  : (it.email || it.account_alias ? `<div>${esc(it.account_alias || it.email)}</div>${it.email && it.account_alias ? `<div class="muted" style="font-size:11.5px;">${esc(it.email)}</div>` : ""}` : `<span class="muted">—</span>`);
-                return `
-                  <tr>
-                    <td class="mono muted">#${it.line}</td>
-                    <td><span class="badge ${cls}">${lbl}</span></td>
-                    <td>${accCell}</td>
-                    <td class="subtext" style="font-size:12.5px;">${esc(it.message || "")}</td>
-                  </tr>
-                `;
-              }).join("")}
-            </tbody>
-          </table>
+        <div class="row-list">
+          ${(res.items || []).map(it => {
+            const [cls, lbl] = statusMap[it.status] || ["badge-neutral", it.status];
+            const clickable = !!it.account_id;
+            return `
+              <div class="row-item ${clickable ? "clickable" : ""}" ${clickable ? `data-open-account="${esc(it.account_id)}"` : ""}>
+                <div class="row-main">
+                  <span class="mono muted" style="font-size:11.5px;min-width:26px;">#${it.line}</span>
+                  <div class="row-text">
+                    <div class="row-title">${esc(it.account_alias || it.email || "—")}</div>
+                    <div class="row-sub">
+                      ${it.email && it.account_alias ? `<span>${esc(it.email)}</span><span>·</span>` : ""}
+                      <span>${esc(it.message || "")}</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="row-meta"><span class="badge ${cls}">${lbl}</span></div>
+              </div>
+            `;
+          }).join("")}
         </div>
       </div>
     `;
   }
 
+  function renderOnboarding() {
+    const bs = state.browserStatus || { available: false, active: false };
+    const isFullVNC = state.onboardMode === "browser" && bs.active;
+
+    const tabs = `
+      <div class="flex-between mb-12" style="margin-bottom:20px;">
+        <div class="seg-tabs">
+          <button class="seg-tab ${state.onboardMode === "browser" ? "active" : ""}" data-onboard-mode="browser">网页登录</button>
+          <button class="seg-tab ${state.onboardMode === "cookie" ? "active" : ""}" data-onboard-mode="cookie">Cookie 批量导入</button>
+          <button class="seg-tab ${state.onboardMode === "otp" ? "active" : ""}" data-onboard-mode="otp">邮箱 OTP</button>
+        </div>
+      </div>
+    `;
+
+    if (isFullVNC) {
+      return `
+        ${tabs}
+        <div class="vnc-shell">
+          <div class="vnc-bar">
+            <div class="flex-gap" style="gap:10px;">
+              <span class="vnc-dots"><span class="vnc-dot"></span><span class="vnc-dot"></span><span class="vnc-dot"></span></span>
+              <span class="vnc-url-pill">app.hark.com/login</span>
+            </div>
+            <form id="vnc-paste-form" class="flex-gap" style="flex:1;justify-content:center;min-width:220px;">
+              <input type="text" id="vnc-paste-input" placeholder="先点画面输入框，再粘贴邮箱 / 密码 / 验证码点填入" style="height:29px;font-size:12px;flex:1;max-width:340px;" />
+              <button type="submit" class="btn btn-sm">填入</button>
+              <button type="button" class="btn btn-sm" id="btn-vnc-clip">剪贴板</button>
+            </form>
+            <button type="button" class="btn btn-danger btn-sm" id="btn-stop-browser">关闭窗口</button>
+          </div>
+          <iframe class="vnc-frame" src="${esc(bs.vnc_url)}" allow="clipboard-read; clipboard-write"></iframe>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="studio-center">
+        ${tabs}
+        <div class="panel-box">
+          ${state.onboardMode === "browser" ? `
+            <form id="browser-start-form">
+              <div class="form-group">
+                <label>账号名称（可选，留空自动按邮箱命名）</label>
+                <input type="text" id="brw-alias" placeholder="例如：主力号 / 生图号 / 代码号" />
+              </div>
+              <button type="submit" class="btn btn-primary" id="btn-start-browser" ${!bs.available ? "disabled" : ""}>
+                ${ICONS.globe}${bs.available ? "打开 Hark 登录窗口" : "容器未启用远程浏览器"}
+              </button>
+            </form>
+          ` : state.onboardMode === "cookie" ? `
+            <form id="cookie-import-form">
+              <div class="form-group">
+                <div class="flex-between" style="margin-bottom:5px;">
+                  <label style="margin:0;">Session Token / Cookie（每行一条，支持批量）</label>
+                  <span class="muted" id="imp-cookie-count" style="font-size:11.5px;">0 条</span>
+                </div>
+                <textarea id="imp-cookie" rows="7" class="mono" style="min-height:154px;font-size:12.5px;" required placeholder="每行一条 __Secure-hark.session_token 或完整 Cookie 头&#10;支持一次粘贴多条，自动去重并跳过已有账号"></textarea>
+              </div>
+              <div class="form-group">
+                <label>账号名称（可选，仅单条时生效）</label>
+                <input type="text" id="imp-alias" placeholder="留空自动按邮箱命名" />
+              </div>
+              <button type="submit" class="btn btn-primary" id="btn-imp-cookie">校验并导入</button>
+            </form>
+            ${state.batchCookieResult ? renderBatchCookieResult(state.batchCookieResult) : ""}
+          ` : `
+            <form id="otp-req-form">
+              <div class="form-row">
+                <div class="form-group">
+                  <label>邮箱</label>
+                  <input type="email" id="otp-email" required value="${esc(state.otpEmail)}" placeholder="you@example.com" />
+                </div>
+                <div class="form-group">
+                  <label>Turnstile Token（可选）</label>
+                  <input type="text" id="otp-captcha" />
+                </div>
+              </div>
+              <button type="submit" class="btn">发送验证码</button>
+            </form>
+            <div style="height:1px;background:var(--border);margin:20px 0;"></div>
+            <form id="otp-verify-form">
+              <div class="form-row">
+                <div class="form-group">
+                  <label>验证码</label>
+                  <input type="text" id="otp-code" required placeholder="6 位 OTP" />
+                </div>
+                <div class="form-group">
+                  <label>账号名称（可选）</label>
+                  <input type="text" id="otp-alias" placeholder="留空自动按邮箱命名" />
+                </div>
+              </div>
+              <button type="submit" class="btn btn-primary">验证并接入</button>
+            </form>
+          `}
+        </div>
+      </div>
+    `;
+  }
+
+  // =========================================================================
+  // API Keys
+  // =========================================================================
   function renderKeys() {
     const mcpURL = `${currentOrigin()}/mcp`;
     const apiURL = `${currentOrigin()}/api`;
@@ -1343,37 +1462,37 @@
     const apiCopyId = registerCopy(apiURL);
     const newKeyCopyId = state.lastCreatedKey ? registerCopy(state.lastCreatedKey.plaintext) : -1;
     const accName = (id) => {
-      if (!id) return "不限";
+      if (!id) return "不限账号";
       return state.accounts.find(a => a.id === id)?.alias || id;
     };
 
     return `
       <div class="endpoint-strip">
         <div class="endpoint-pill">
-          <span class="muted">MCP</span>
+          <span class="muted" style="font-weight:600;font-size:11.5px;">MCP</span>
           <code>${esc(mcpURL)}</code>
-          <button class="btn btn-ghost btn-sm" data-copy-id="${mcpCopyId}">${ICONS.copy}</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-copy-id="${mcpCopyId}">${ICONS.copy}</button>
         </div>
         <div class="endpoint-pill">
-          <span class="muted">REST</span>
+          <span class="muted" style="font-weight:600;font-size:11.5px;">REST</span>
           <code>${esc(apiURL)}</code>
-          <button class="btn btn-ghost btn-sm" data-copy-id="${apiCopyId}">${ICONS.copy}</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-copy-id="${apiCopyId}">${ICONS.copy}</button>
         </div>
       </div>
 
       ${state.lastCreatedKey ? `
         <div class="banner banner-ok">
           <div class="flex-between">
-            <strong>新密钥（仅显示本次）</strong>
-            <button class="btn btn-sm" data-copy-id="${newKeyCopyId}">${ICONS.copy}复制</button>
+            <strong>新密钥已生成（仅显示本次）</strong>
+            <button type="button" class="btn btn-sm" data-copy-id="${newKeyCopyId}">${ICONS.copy}复制</button>
           </div>
           <div class="code-box mt-8">${esc(state.lastCreatedKey.plaintext)}</div>
         </div>
       ` : ""}
 
-      <div class="card">
-        <div class="card-header">
-          <h2 class="card-title">新建密钥</h2>
+      <div class="panel-box">
+        <div class="flex-between mb-12">
+          <strong style="font-size:14px;">新建密钥</strong>
           <div class="flex-gap">
             <button type="button" class="btn btn-ghost btn-sm" data-perm-preset="all">全选</button>
             <button type="button" class="btn btn-ghost btn-sm" data-perm-preset="readonly">仅只读</button>
@@ -1382,7 +1501,7 @@
         <form id="create-key-form">
           <div class="form-row">
             <div class="form-group">
-              <label>名称</label>
+              <label>密钥名称</label>
               <input type="text" id="key-name" required placeholder="例如：本地 Agent / Claude" />
             </div>
             <div class="form-group">
@@ -1414,117 +1533,148 @@
         </form>
       </div>
 
-      <div class="card">
-        <h2 class="card-title mb-12">已有密钥</h2>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th>名称</th><th>前缀</th><th>权限</th><th>限定账号</th><th>最近使用</th><th>状态</th><th>操作</th></tr>
-            </thead>
-            <tbody>
-              ${state.keys.length === 0 ? `<tr><td colspan="7" class="muted" style="text-align:center;padding:24px;">暂无密钥</td></tr>` :
-                state.keys.map(k => `
-                  <tr>
-                    <td style="font-weight:550;">${esc(k.name)}</td>
-                    <td class="mono">${esc(k.prefix)}...</td>
-                    <td><div class="flex-gap" style="gap:4px;">${(k.permissions || []).map(p => `<span class="tag">${esc(permLabel(p))}</span>`).join("")}</div></td>
-                    <td>${esc(accName(k.bound_account_id))}</td>
-                    <td class="muted">${fmtTime(k.last_used_at)}</td>
-                    <td>${k.revoked ? `<span class="badge badge-err">已吊销</span>` : `<span class="badge badge-ok">有效</span>`}</td>
-                    <td>${k.revoked ? "—" : `<button class="btn btn-danger btn-sm" data-revoke-key="${esc(k.id)}" data-key-name="${esc(k.name)}">吊销</button>`}</td>
-                  </tr>
-                `).join("")}
-            </tbody>
-          </table>
-        </div>
+      <div class="section-head"><h2 class="section-title">已有密钥 <span class="section-count">${state.keys.length}</span></h2></div>
+      <div class="row-list">
+        ${state.keys.length === 0 ? `<div class="row-empty">暂无 API 密钥</div>` :
+          state.keys.map(k => `
+            <div class="row-item">
+              <div class="row-main">
+                ${statusDot(k.revoked ? "expired" : "healthy")}
+                <div class="row-text">
+                  <div class="flex-gap" style="gap:8px;">
+                    <span class="row-title">${esc(k.name)}</span>
+                    <span class="tag mono" style="font-size:11px;">${esc(k.prefix)}...</span>
+                    <span class="badge badge-neutral" style="font-size:11px;">${esc(accName(k.bound_account_id))}</span>
+                  </div>
+                  <div class="row-sub" style="margin-top:5px;">
+                    ${(k.permissions || []).map(p => `<span class="tag">${esc(permLabel(p))}</span>`).join("")}
+                  </div>
+                </div>
+              </div>
+              <div class="row-meta">
+                <span class="muted" style="font-size:12px;" title="${esc(fmtTime(k.last_used_at))}">${k.last_used_at ? fmtRelTime(k.last_used_at) : "尚未使用"}</span>
+                ${k.revoked
+                  ? `<span class="badge badge-err">已吊销</span>`
+                  : `<button type="button" class="btn btn-danger btn-sm" data-revoke-key="${esc(k.id)}" data-key-name="${esc(k.name)}">吊销</button>`}
+              </div>
+            </div>
+          `).join("")}
       </div>
     `;
   }
 
+  // =========================================================================
+  // Settings (Apple / Linear Grouped Sections)
+  // =========================================================================
   function renderSettings() {
     const s = state.settings;
-    if (!s) return `<div class="card muted">加载中...</div>`;
+    if (!s) return `<div class="loading-screen" style="min-height:300px;"><span class="boot-spinner"></span></div>`;
     return `
-      <div class="card">
-        <h2 class="card-title mb-12">系统参数</h2>
-        <form id="settings-form">
-          <div class="form-row">
-            <div class="form-group">
-              <label>公网地址</label>
-              <input type="text" id="set-public-url" value="${esc(s.public_base_url)}" placeholder="https://hark.example.com" />
+      <form id="settings-form">
+        <div class="settings-group">
+          <div>
+            <h3 class="settings-group-title">服务与连接</h3>
+            <p class="settings-group-sub">对外访问地址、Hark 上游端点与默认时区</p>
+          </div>
+          <div class="settings-rows">
+            <div class="settings-row">
+              <span class="settings-row-label">公网地址</span>
+              <div class="settings-row-control"><input type="text" id="set-public-url" value="${esc(s.public_base_url)}" placeholder="https://hark.example.com" /></div>
             </div>
-            <div class="form-group">
-              <label>Hark 上游地址</label>
-              <input type="text" id="set-hark-url" value="${esc(s.hark_base_url)}" />
+            <div class="settings-row">
+              <span class="settings-row-label">Hark 上游地址</span>
+              <div class="settings-row-control"><input type="text" id="set-hark-url" value="${esc(s.hark_base_url)}" /></div>
             </div>
-            <div class="form-group">
-              <label>时区</label>
-              <input type="text" id="set-tz" value="${esc(s.timezone)}" />
+            <div class="settings-row">
+              <span class="settings-row-label">时区</span>
+              <div class="settings-row-control"><input type="text" id="set-tz" value="${esc(s.timezone)}" /></div>
             </div>
           </div>
-          <div class="form-row">
-            <div class="form-group">
-              <label>单账号并发上限</label>
-              <input type="number" min="1" max="10" id="set-conc" value="${s.account_concurrency}" />
+        </div>
+
+        <div class="settings-group">
+          <div>
+            <h3 class="settings-group-title">调度与配额保护</h3>
+            <p class="settings-group-sub">控制并发上限、超时重试及剩余额度闸门</p>
+          </div>
+          <div class="settings-rows">
+            <div class="settings-row">
+              <span class="settings-row-label">单账号并发上限</span>
+              <div class="settings-row-control"><input type="number" min="1" max="10" id="set-conc" value="${s.account_concurrency}" /></div>
             </div>
-            <div class="form-group">
-              <label>任务超时（秒）</label>
-              <input type="number" min="30" id="set-timeout" value="${s.task_timeout_seconds}" />
+            <div class="settings-row">
+              <span class="settings-row-label">单任务超时（秒）</span>
+              <div class="settings-row-control"><input type="number" min="30" id="set-timeout" value="${s.task_timeout_seconds}" /></div>
             </div>
-            <div class="form-group">
-              <label>失败重试次数</label>
-              <input type="number" min="0" max="10" id="set-retries" value="${s.max_task_retries}" />
+            <div class="settings-row">
+              <span class="settings-row-label">失败重试次数</span>
+              <div class="settings-row-control"><input type="number" min="0" max="10" id="set-retries" value="${s.max_task_retries}" /></div>
+            </div>
+            <div class="settings-row">
+              <span class="settings-row-label">日额度保留下限 (%)</span>
+              <div class="settings-row-control"><input type="number" min="0" max="100" id="set-min-daily" value="${s.quota_min_daily_pct}" /></div>
+            </div>
+            <div class="settings-row">
+              <span class="settings-row-label">月额度保留下限 (%)</span>
+              <div class="settings-row-control"><input type="number" min="0" max="100" id="set-min-monthly" value="${s.quota_min_monthly_pct}" /></div>
             </div>
           </div>
-          <div class="form-row">
-            <div class="form-group">
-              <label>日额度保留下限 (%)</label>
-              <input type="number" min="0" max="100" id="set-min-daily" value="${s.quota_min_daily_pct}" />
-            </div>
-            <div class="form-group">
-              <label>月额度保留下限 (%)</label>
-              <input type="number" min="0" max="100" id="set-min-monthly" value="${s.quota_min_monthly_pct}" />
-            </div>
-            <div class="form-group">
-              <label>签名链接有效（分钟）</label>
-              <input type="number" min="5" id="set-file-ttl" value="${s.file_url_ttl_minutes}" />
-            </div>
+        </div>
+
+        <div class="settings-group">
+          <div>
+            <h3 class="settings-group-title">保活、同步与轮询</h3>
+            <p class="settings-group-sub">后台任务巡检频率与附件链接有效期</p>
           </div>
-          <div class="form-row">
-            <div class="form-group">
-              <label>保活间隔（分钟）</label>
-              <input type="number" min="5" id="set-keepalive" value="${s.keepalive_interval_minutes}" />
+          <div class="settings-rows">
+            <div class="settings-row">
+              <span class="settings-row-label">保活间隔（分钟）</span>
+              <div class="settings-row-control"><input type="number" min="5" id="set-keepalive" value="${s.keepalive_interval_minutes}" /></div>
             </div>
-            <div class="form-group">
-              <label>项目同步间隔（分钟）</label>
-              <input type="number" min="1" id="set-sync" value="${s.sync_interval_minutes}" />
+            <div class="settings-row">
+              <span class="settings-row-label">项目同步间隔（分钟）</span>
+              <div class="settings-row-control"><input type="number" min="1" id="set-sync" value="${s.sync_interval_minutes}" /></div>
             </div>
-            <div class="form-group">
-              <label>轮询退避（最小 / 最大秒）</label>
-              <div class="flex-gap">
-                <input type="number" min="1" id="set-poll-min" value="${s.poll_min_seconds}" style="width:48%;" />
-                <input type="number" min="1" id="set-poll-max" value="${s.poll_max_seconds}" style="width:48%;" />
+            <div class="settings-row">
+              <span class="settings-row-label">轮询退避（最小 / 最大秒）</span>
+              <div class="settings-row-control flex-gap" style="flex-wrap:nowrap;">
+                <input type="number" min="1" id="set-poll-min" value="${s.poll_min_seconds}" />
+                <input type="number" min="1" id="set-poll-max" value="${s.poll_max_seconds}" />
               </div>
             </div>
+            <div class="settings-row">
+              <span class="settings-row-label">签名链接有效（分钟）</span>
+              <div class="settings-row-control"><input type="number" min="5" id="set-file-ttl" value="${s.file_url_ttl_minutes}" /></div>
+            </div>
           </div>
-          <button type="submit" class="btn btn-primary">保存</button>
-        </form>
-      </div>
+        </div>
 
-      <div class="card">
-        <h2 class="card-title mb-12">修改密码</h2>
-        <form id="pw-form" style="max-width:380px;">
-          <div class="form-group">
-            <label>当前密码</label>
-            <input type="password" id="pw-curr" required />
+        <div class="flex-between" style="justify-content:flex-end;margin-top:16px;padding-bottom:26px;border-bottom:1px solid var(--border);">
+          <button type="submit" class="btn btn-primary">保存系统参数</button>
+        </div>
+      </form>
+
+      <form id="pw-form">
+        <div class="settings-group">
+          <div>
+            <h3 class="settings-group-title">管理员密码</h3>
+            <p class="settings-group-sub">修改后其他设备的登录会话将立即失效</p>
           </div>
-          <div class="form-group">
-            <label>新密码</label>
-            <input type="password" id="pw-new" required minlength="8" />
+          <div class="settings-rows">
+            <div class="settings-row">
+              <span class="settings-row-label">当前密码</span>
+              <div class="settings-row-control"><input type="password" id="pw-curr" required /></div>
+            </div>
+            <div class="settings-row">
+              <span class="settings-row-label">新密码（至少 8 位）</span>
+              <div class="settings-row-control"><input type="password" id="pw-new" required minlength="8" /></div>
+            </div>
+            <div class="settings-row" style="justify-content:flex-end;">
+              <button type="submit" class="btn btn-primary btn-sm">更新密码</button>
+            </div>
           </div>
-          <button type="submit" class="btn btn-primary">更新密码</button>
-        </form>
-      </div>
+        </div>
+      </form>
     `;
   }
 
@@ -1547,11 +1697,11 @@
 
   function confirmModal(title, message, confirmLabel, danger, onConfirm) {
     openModal(`
-      <div class="card-header">
-        <h3 class="card-title">${esc(title)}</h3>
-        <button class="btn btn-ghost btn-sm" id="modal-close">${ICONS.close}</button>
+      <div class="flex-between mb-12">
+        <strong style="font-size:15px;">${esc(title)}</strong>
+        <button class="btn btn-ghost btn-icon btn-sm" id="modal-close">${ICONS.close}</button>
       </div>
-      <p class="subtext" style="margin:0 0 18px;">${esc(message)}</p>
+      <p class="subtext" style="margin:0 0 20px;">${esc(message)}</p>
       <div class="flex-gap" style="justify-content:flex-end;">
         <button class="btn" id="modal-cancel">取消</button>
         <button class="btn ${danger ? "btn-danger" : "btn-primary"}" id="modal-confirm">${esc(confirmLabel)}</button>
@@ -1573,16 +1723,17 @@
       });
       state.browserStatus = st;
       openModal(`
-        <div class="card-header">
-          <h3 class="card-title">网页重新登录 · ${esc(alias)}</h3>
+        <div class="flex-between mb-12">
+          <strong style="font-size:15px;">网页重新登录 · ${esc(alias)}</strong>
           <button class="btn btn-danger btn-sm" id="modal-vnc-close">关闭窗口</button>
         </div>
         <div class="vnc-shell">
           <div class="vnc-bar">
-            <form id="modal-vnc-paste-form" class="flex-gap" style="flex:1;min-width:220px;">
-              <input type="text" id="modal-vnc-paste-input" placeholder="先点画面输入框，再把邮箱/密码/验证码贴这里填入" style="height:29px;font-size:12.5px;flex:1;max-width:360px;" />
+            <span class="vnc-dots"><span class="vnc-dot"></span><span class="vnc-dot"></span><span class="vnc-dot"></span></span>
+            <form id="modal-vnc-paste-form" class="flex-gap" style="flex:1;justify-content:center;min-width:220px;">
+              <input type="text" id="modal-vnc-paste-input" placeholder="先点画面输入框，再粘贴邮箱 / 密码 / 验证码点填入" style="height:29px;font-size:12px;flex:1;max-width:340px;" />
               <button type="submit" class="btn btn-sm">填入</button>
-              <button type="button" class="btn btn-sm" id="modal-vnc-clip">读取剪贴板填入</button>
+              <button type="button" class="btn btn-sm" id="modal-vnc-clip">剪贴板</button>
             </form>
           </div>
           <iframe class="vnc-frame" src="${esc(st.vnc_url)}" allow="clipboard-read; clipboard-write"></iframe>
@@ -1621,14 +1772,14 @@
 
   function openCookieReloginModal(accountId, alias) {
     openModal(`
-      <div class="card-header">
-        <h3 class="card-title">更新 Cookie · ${esc(alias)}</h3>
-        <button class="btn btn-ghost btn-sm" id="modal-close">${ICONS.close}</button>
+      <div class="flex-between mb-12">
+        <strong style="font-size:15px;">更新 Cookie · ${esc(alias)}</strong>
+        <button class="btn btn-ghost btn-icon btn-sm" id="modal-close">${ICONS.close}</button>
       </div>
       <form id="relogin-form">
         <div class="form-group">
           <label>Session Token / Cookie</label>
-          <textarea id="relogin-cookie" required></textarea>
+          <textarea id="relogin-cookie" class="mono" required></textarea>
         </div>
         <div class="flex-gap" style="justify-content:flex-end;">
           <button type="button" class="btn" id="modal-cancel">取消</button>
@@ -1674,12 +1825,12 @@
       };
     }
     openModal(`
-      <div class="card-header">
-        <h3 class="card-title">项目标签 · ${esc(projectTitle)}</h3>
-        <button class="btn btn-ghost btn-sm" id="modal-close">${ICONS.close}</button>
+      <div class="flex-between mb-12">
+        <strong style="font-size:15px;">项目标签 · ${esc(projectTitle)}</strong>
+        <button class="btn btn-ghost btn-icon btn-sm" id="modal-close">${ICONS.close}</button>
       </div>
       <div class="form-group">
-        <label>标签</label>
+        <label>路由标签</label>
         <div class="tag-input-wrap" id="m-tags-box"></div>
       </div>
       <div class="flex-gap" style="justify-content:flex-end;">
@@ -1703,9 +1854,9 @@
 
   function openNewProjectModal(accountAlias) {
     openModal(`
-      <div class="card-header">
-        <h3 class="card-title">新建项目 · ${esc(accountAlias)}</h3>
-        <button class="btn btn-ghost btn-sm" id="modal-close">${ICONS.close}</button>
+      <div class="flex-between mb-12">
+        <strong style="font-size:15px;">新建项目 · ${esc(accountAlias)}</strong>
+        <button class="btn btn-ghost btn-icon btn-sm" id="modal-close">${ICONS.close}</button>
       </div>
       <form id="new-proj-form">
         <div class="form-group">
@@ -1743,9 +1894,9 @@
 
   function openRotateModal(project) {
     openModal(`
-      <div class="card-header">
-        <h3 class="card-title">轮换新项目</h3>
-        <button class="btn btn-ghost btn-sm" id="modal-close">${ICONS.close}</button>
+      <div class="flex-between mb-12">
+        <strong style="font-size:15px;">轮换到新项目</strong>
+        <button class="btn btn-ghost btn-icon btn-sm" id="modal-close">${ICONS.close}</button>
       </div>
       <form id="rotate-form">
         <div class="form-group">
@@ -1783,13 +1934,16 @@
   }
 
   // =========================================================================
-  // Main Render & Bindings
+  // Main Render & Event Bindings
   // =========================================================================
   function render() {
     copyStore = [];
     const root = $("#app");
     if (!state.initialized) {
       root.innerHTML = renderSetup();
+      if ($("#btn-auth-theme")) {
+        $("#btn-auth-theme").onclick = () => { applyTheme(state.theme === "dark" ? "light" : "dark"); render(); };
+      }
       $("#setup-form").onsubmit = async (e) => {
         e.preventDefault();
         const pw = $("#setup-pw").value;
@@ -1810,6 +1964,9 @@
 
     if (!state.authenticated) {
       root.innerHTML = renderLogin();
+      if ($("#btn-auth-theme")) {
+        $("#btn-auth-theme").onclick = () => { applyTheme(state.theme === "dark" ? "light" : "dark"); render(); };
+      }
       $("#login-form").onsubmit = async (e) => {
         e.preventDefault();
         try {
@@ -1832,7 +1989,10 @@
     else if (state.view === "keys") bodyHtml = renderKeys();
     else if (state.view === "settings") bodyHtml = renderSettings();
 
-    const isChatPage = state.view === "project" && state.projectTab === "chat";
+    const contentCls = state.view === "project" ? "content content-full"
+      : state.view === "settings" ? "content content-narrow"
+      : "content";
+
     root.innerHTML = `
       <div class="shell">
         ${renderSidebar()}
@@ -1840,11 +2000,13 @@
           <header class="topbar">
             <div class="topbar-left">
               <button class="mobile-menu-btn" id="btn-drawer">${ICONS.menu}</button>
-              <h1 class="page-title">${esc(pageTitle())}</h1>
+              ${renderTopbarTitle()}
             </div>
-            <button class="btn btn-sm" id="btn-refresh">${ICONS.refresh}刷新</button>
+            <div class="topbar-actions">
+              <button class="btn btn-ghost btn-sm" id="btn-refresh">${ICONS.refresh}刷新</button>
+            </div>
           </header>
-          <main class="content ${isChatPage ? "content-chat" : ""}">${bodyHtml}</main>
+          <main class="${contentCls}">${bodyHtml}</main>
         </div>
       </div>
     `;
@@ -1856,7 +2018,17 @@
       btn.onclick = async () => {
         const text = copyStore[Number(btn.dataset.copyId)] ?? "";
         const ok = await copyText(text);
-        toast(ok ? "已复制" : "复制失败", ok ? "ok" : "err");
+        if (ok) {
+          const orig = btn.innerHTML;
+          if (btn.classList.contains("md-code-copy")) {
+            btn.textContent = "已复制";
+          } else {
+            btn.innerHTML = `${ICONS.check}${btn.textContent.trim() ? "已复制" : ""}`;
+          }
+          setTimeout(() => { btn.innerHTML = orig; }, 1400);
+        } else {
+          toast("复制失败", "err");
+        }
       };
     });
   }
@@ -1864,9 +2036,31 @@
   function bindEvents() {
     if ($("#btn-drawer")) $("#btn-drawer").onclick = () => { state.drawerOpen = !state.drawerOpen; render(); };
     if ($("#drawer-bg")) $("#drawer-bg").onclick = () => { state.drawerOpen = false; render(); };
+    if ($("#btn-theme-toggle")) {
+      $("#btn-theme-toggle").onclick = () => {
+        applyTheme(state.theme === "dark" ? "light" : "dark");
+        render();
+      };
+    }
+
+    // Dropdown menus
+    document.querySelectorAll("[data-dropdown-toggle]").forEach(btn => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const target = document.getElementById(btn.dataset.dropdownToggle);
+        document.querySelectorAll(".dropdown.open").forEach(d => { if (d !== target) d.classList.remove("open"); });
+        target?.classList.toggle("open");
+      };
+    });
+    document.onclick = () => {
+      document.querySelectorAll(".dropdown.open").forEach(d => d.classList.remove("open"));
+    };
 
     document.querySelectorAll("[data-nav]").forEach(el => {
-      el.onclick = () => navigate(el.dataset.nav);
+      el.onclick = (e) => {
+        if (el.tagName === "A") e.preventDefault();
+        navigate(el.dataset.nav);
+      };
     });
     document.querySelectorAll("[data-open-account]").forEach(el => {
       el.onclick = (e) => {
@@ -1886,6 +2080,20 @@
       el.onclick = () => navigate("task", el.dataset.openTask);
     });
     bindCopyButtons(document);
+
+    if ($("#acc-search-input")) {
+      const inp = $("#acc-search-input");
+      inp.oninput = () => {
+        const pos = inp.selectionStart;
+        state.accountQuery = inp.value;
+        render();
+        const nextInp = $("#acc-search-input");
+        if (nextInp) {
+          nextInp.focus();
+          nextInp.setSelectionRange(pos, pos);
+        }
+      };
+    }
 
     if ($("#btn-logout")) $("#btn-logout").onclick = async () => {
       await api("/panel/api/logout", { method: "POST" });
@@ -1931,12 +2139,13 @@
       };
     });
 
+    // Account Detail inline tag editor (zero-flicker, preserves unsaved alias/description!)
     function renderAccountTagsBox() {
       const box = $("#acc-tags-box");
       if (!box) return;
       box.innerHTML =
         state.accountEditTags.map(t => `<span class="tag">${esc(t)}<button type="button" class="tag-remove" data-rm-acctag="${esc(t)}">×</button></span>`).join("") +
-        `<input type="text" id="acc-tag-new" placeholder="生图、coding、审阅、创意、搜集..." />`;
+        `<input type="text" id="acc-tag-new" placeholder="生图、coding、审阅..." />`;
       box.querySelectorAll("[data-rm-acctag]").forEach(btn => {
         btn.onclick = () => {
           state.accountEditTags = state.accountEditTags.filter(t => t !== btn.dataset.rmAcctag);
@@ -1961,6 +2170,7 @@
       }
     }
     if ($("#acc-tags-box")) renderAccountTagsBox();
+
     if ($("#btn-save-profile")) {
       $("#btn-save-profile").onclick = async () => {
         const a = state.accountDetail.account;
@@ -2001,9 +2211,9 @@
     if ($("#btn-delete-acc")) {
       $("#btn-delete-acc").onclick = () => {
         const a = state.accountDetail.account;
-        confirmModal("删除账号", `确认移除「${a.alias}」？`, "删除", true, async () => {
+        confirmModal("移除账号", `确认移除「${a.alias}」？`, "移除", true, async () => {
           await api(`/panel/api/accounts/${encodeURIComponent(a.id)}`, { method: "DELETE" });
-          toast("已删除");
+          toast("已移除");
           navigate("overview");
         });
       };
@@ -2035,7 +2245,7 @@
       const ta = $("#manual-msg-input");
       ta.oninput = () => {
         ta.style.height = "auto";
-        ta.style.height = Math.min(ta.scrollHeight, 150) + "px";
+        ta.style.height = Math.min(ta.scrollHeight, 160) + "px";
       };
       ta.onkeydown = (e) => {
         if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -2195,7 +2405,7 @@
             method: "POST",
             body: { alias: $("#imp-alias").value.trim(), cookies: $("#imp-cookie").value },
           });
-          await refreshSidebarAccounts();
+          await refreshAccountsCache();
           if (res.total === 1 && res.imported === 1 && res.items?.[0]?.account_id) {
             state.batchCookieResult = null;
             toast(`已接入：${res.items[0].account_alias}`);
@@ -2210,7 +2420,7 @@
           toast(err.message, "err");
           if (btn) {
             btn.disabled = false;
-            btn.textContent = "批量校验并接入";
+            btn.textContent = "校验并导入";
           }
         }
       };
@@ -2317,7 +2527,7 @@
             },
           });
           state.publicBaseUrl = state.settings.public_base_url || "";
-          toast("已保存");
+          toast("系统参数已保存");
         } catch (err) { toast(err.message, "err"); }
       };
     }
