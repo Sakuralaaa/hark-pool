@@ -333,6 +333,35 @@
     return fmtTime(ts);
   }
 
+  function fmtResetTime(iso, withCountdown = false) {
+    if (!iso) return { short: "", full: "" };
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return { short: "", full: "" };
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mi = String(d.getMinutes()).padStart(2, "0");
+    const dateStr = `${mm}/${dd} ${hh}:${mi}`;
+
+    const diffMs = d.getTime() - Date.now();
+    let cd = "";
+    if (diffMs <= 0) {
+      cd = "即将重置";
+    } else if (diffMs < 3600 * 1000) {
+      cd = `${Math.max(1, Math.ceil(diffMs / 60000))}m 后`;
+    } else if (diffMs < 48 * 3600 * 1000) {
+      const hrs = Math.floor(diffMs / 3600000);
+      const mins = Math.floor((diffMs % 3600000) / 60000);
+      cd = mins > 0 && hrs < 12 ? `${hrs}h${mins}m 后` : `${hrs}h 后`;
+    } else {
+      cd = `${Math.ceil(diffMs / 86400000)} 天后`;
+    }
+
+    const full = `${d.getFullYear()}-${mm}-${dd} ${hh}:${mi}（${cd === "即将重置" ? cd : cd + "重置"}）`;
+    const short = withCountdown ? `${dateStr} · ${cd}` : `重置 ${dateStr}`;
+    return { short, full };
+  }
+
   function fmtBytes(n) {
     if (!n) return "0 B";
     if (n < 1024) return n + " B";
@@ -422,11 +451,15 @@
     return PERMISSIONS.find(p => p.id === id)?.label || id;
   }
 
-  function quotaMini(label, pct, used, limit) {
+  function quotaMini(label, pct, used, limit, resetsAt = "", detailed = false) {
     const p = Math.max(0, Math.min(100, Number(pct ?? 100)));
     const cls = p <= 10 ? "danger" : p <= 30 ? "warn" : "";
     const rem = Math.max(0, Number(limit || 0) - Number(used || 0));
-    const exactTip = limit > 0 ? `剩余 ${rem.toLocaleString()} / 总额 ${Number(limit).toLocaleString()}` : `${p}%`;
+    const reset = fmtResetTime(resetsAt, detailed);
+    const exactTip = [
+      limit > 0 ? `剩余 ${rem.toLocaleString()} / 总额 ${Number(limit).toLocaleString()}` : `${p}%`,
+      reset.full ? `重置时间：${reset.full}` : "",
+    ].filter(Boolean).join("\n");
     return `
       <div title="${esc(exactTip)}">
         <div class="quota-mini-head">
@@ -434,7 +467,15 @@
           <span class="quota-mini-pct">${p}%</span>
         </div>
         <div class="progress"><div class="progress-fill ${cls}" style="width:${p}%"></div></div>
-        <div class="quota-mini-sub">${limit > 0 ? `${fmtTokens(rem)} / ${fmtTokens(limit)}` : "—"}</div>
+        ${detailed ? `
+          <div class="quota-mini-row">
+            <span>${limit > 0 ? `${fmtTokens(rem)} / ${fmtTokens(limit)}` : "—"}</span>
+            ${reset.short ? `<span class="quota-reset">重置 ${esc(reset.short)}</span>` : ""}
+          </div>
+        ` : `
+          <div class="quota-mini-sub">${limit > 0 ? `${fmtTokens(rem)} / ${fmtTokens(limit)}` : "—"}</div>
+          ${reset.short ? `<div class="quota-mini-reset">${esc(reset.short)}</div>` : ""}
+        `}
       </div>
     `;
   }
@@ -825,8 +866,8 @@
             ${(a.specialty || []).length ? `<div class="flex-gap" style="gap:5px;margin-bottom:12px;">${a.specialty.map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}
 
             <div class="acc-quotas">
-              ${quotaMini("日额度", a.daily_remaining_pct, a.daily_used, a.daily_limit)}
-              ${quotaMini("月度池", a.monthly_remaining_pct, a.monthly_used, a.monthly_limit)}
+              ${quotaMini("日额度", a.daily_remaining_pct, a.daily_used, a.daily_limit, a.daily_resets_at, false)}
+              ${quotaMini("月度池", a.monthly_remaining_pct, a.monthly_used, a.monthly_limit, a.monthly_resets_at, false)}
             </div>
 
             <div class="acc-card-foot">
@@ -1034,8 +1075,8 @@
           <div class="inspector-card">
             <div class="inspector-title"><span>配额余量</span><span class="muted" style="font-weight:500;">${esc(a.plan_name || "")}</span></div>
             <div style="display:flex;flex-direction:column;gap:14px;">
-              ${quotaMini("今日剩余", a.daily_remaining_pct, a.daily_used, a.daily_limit)}
-              ${quotaMini("月度总量", a.monthly_remaining_pct, a.monthly_used, a.monthly_limit)}
+              ${quotaMini("今日剩余", a.daily_remaining_pct, a.daily_used, a.daily_limit, a.daily_resets_at, true)}
+              ${quotaMini("月度总量", a.monthly_remaining_pct, a.monthly_used, a.monthly_limit, a.monthly_resets_at, true)}
             </div>
           </div>
 

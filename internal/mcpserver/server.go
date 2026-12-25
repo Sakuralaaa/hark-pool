@@ -167,8 +167,10 @@ func (s *Server) addPoolReadTools(srv *mcp.Server) {
 			Status         string   `json:"status"`
 			Enabled        bool     `json:"enabled"`
 			Plan           string   `json:"plan"`
-			DailyLeftPct   int      `json:"daily_left_pct"`
-			MonthlyLeftPct int      `json:"monthly_left_pct"`
+			DailyLeftPct    int      `json:"daily_left_pct"`
+			DailyResetsAt   string   `json:"daily_resets_at,omitempty"`
+			MonthlyLeftPct  int      `json:"monthly_left_pct"`
+			MonthlyResetsAt string   `json:"monthly_resets_at,omitempty"`
 			ProjectCount   int      `json:"project_count"`
 			ActiveTasks    int      `json:"active_tasks"`
 			Busy           bool     `json:"busy"`
@@ -190,8 +192,10 @@ func (s *Server) addPoolReadTools(srv *mcp.Server) {
 				Status:         a.Status,
 				Enabled:        a.Enabled,
 				Plan:           a.PlanName,
-				DailyLeftPct:   a.DailyRemainingPct,
-				MonthlyLeftPct: a.MonthlyRemainingPct,
+				DailyLeftPct:    a.DailyRemainingPct,
+				DailyResetsAt:   a.DailyResetsAt,
+				MonthlyLeftPct:  a.MonthlyRemainingPct,
+				MonthlyResetsAt: a.MonthlyResetsAt,
 				ProjectCount:   a.ProjectCount,
 				ActiveTasks:    a.ActiveTasks,
 				Busy:           a.ActiveTasks >= cfg.AccountConcurrency,
