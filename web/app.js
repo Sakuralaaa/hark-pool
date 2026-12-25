@@ -668,7 +668,7 @@
       <div class="auth-wrap">
         <div class="auth-theme-toggle">${renderThemeToggleButton("btn-auth-theme")}</div>
         <div class="auth-card">
-          <div class="auth-mark"><span class="brand-mark">H</span>Hark Pool</div>
+          <div class="auth-mark"><span class="brand-mark"><img src="/panel/favicon.png" alt="Hark Pool" /></span>Hark Pool</div>
           <h1>初始化控制台</h1>
           <form id="setup-form">
             <div class="form-group">
@@ -695,7 +695,7 @@
       <div class="auth-wrap">
         <div class="auth-theme-toggle">${renderThemeToggleButton("btn-auth-theme")}</div>
         <div class="auth-card">
-          <div class="auth-mark"><span class="brand-mark">H</span>Hark Pool</div>
+          <div class="auth-mark"><span class="brand-mark"><img src="/panel/favicon.png" alt="Hark Pool" /></span>Hark Pool</div>
           <h1>登录控制台</h1>
           <form id="login-form">
             <div class="form-group">
@@ -752,7 +752,7 @@
       <aside class="sidebar ${state.drawerOpen ? "open" : ""}">
         <div class="brand" data-nav="overview">
           <span class="brand-left">
-            <span class="brand-mark">H</span>
+            <span class="brand-mark"><img src="/panel/favicon.png" alt="Hark Pool" /></span>
             <span class="brand-title">Hark Pool</span>
           </span>
         </div>
