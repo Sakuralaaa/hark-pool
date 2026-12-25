@@ -57,6 +57,7 @@ func (h *PanelHandler) Register(mux *http.ServeMux) {
 	// Accounts
 	mux.Handle("GET /panel/api/accounts", h.requireAdmin(h.handleListAccounts))
 	mux.Handle("POST /panel/api/accounts/cookie", h.requireAdmin(h.handleAddAccountCookie))
+	mux.Handle("POST /panel/api/accounts/cookies/batch", h.requireAdmin(h.handleBatchImportCookies))
 	mux.Handle("POST /panel/api/accounts/otp/request", h.requireAdmin(h.handleRequestOTP))
 	mux.Handle("POST /panel/api/accounts/otp/verify", h.requireAdmin(h.handleVerifyOTP))
 	mux.Handle("GET /panel/api/accounts/{id}", h.requireAdmin(h.handleGetAccount))
@@ -251,6 +252,26 @@ func (h *PanelHandler) handleAddAccountCookie(w http.ResponseWriter, r *http.Req
 	}
 	h.scheduler.Nudge()
 	writeJSON(w, http.StatusCreated, map[string]any{"account": acc})
+}
+
+func (h *PanelHandler) handleBatchImportCookies(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Alias   string `json:"alias"`
+		Cookies string `json:"cookies"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	res, err := h.pool.BatchImportCookies(r.Context(), body.Cookies, body.Alias)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if res.Imported > 0 {
+		h.scheduler.Nudge()
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (h *PanelHandler) handleRequestOTP(w http.ResponseWriter, r *http.Request) {

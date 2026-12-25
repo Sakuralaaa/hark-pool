@@ -871,3 +871,57 @@ func TestRestartRecoveryAndCryptoAndQuotaGate(t *testing.T) {
 	}
 }
 
+func TestBatchCookieImportDeduplication(t *testing.T) {
+	ctx := context.Background()
+	env := setupTestEnv(t)
+
+	env.mock.addAccount("tok_existing", "uid_exist", "exist@example.com", 10, 1000)
+	env.mock.addAccount("tok_new1", "uid_new1", "alice@example.com", 10, 1000)
+	// Second token belonging to the exact same Hark account as tok_new1
+	env.mock.addAccount("tok_new1_other", "uid_new1", "alice@example.com", 10, 1000)
+	// Same email prefix as alice@example.com on another domain -> should auto-deduplicate alias!
+	env.mock.addAccount("tok_new2", "uid_new2", "alice@qq.com", 10, 1000)
+
+	if _, err := env.pool.AddAccountByCookie(ctx, "exist", model.AccountRoleWorker, nil, "tok_existing"); err != nil {
+		t.Fatalf("seed existing account: %v", err)
+	}
+
+	batchText := strings.Join([]string{
+		"",
+		"__Secure-hark.session_token=tok_existing",
+		"tok_new1",
+		"Cookie: __Secure-hark.session_token=tok_new1",
+		"tok_new1_other",
+		"tok_new2",
+		"tok_invalid_expired",
+	}, "\n")
+
+	res, err := env.pool.BatchImportCookies(ctx, batchText, "")
+	if err != nil {
+		t.Fatalf("BatchImportCookies: %v", err)
+	}
+	if res.Total != 6 {
+		t.Fatalf("expected total=6, got %d", res.Total)
+	}
+	if res.Imported != 2 {
+		t.Fatalf("expected imported=2, got %d (items=%+v)", res.Imported, res.Items)
+	}
+	if res.SkippedDuplicate != 1 {
+		t.Fatalf("expected skipped_duplicate=1, got %d", res.SkippedDuplicate)
+	}
+	if res.SkippedExisting != 2 {
+		t.Fatalf("expected skipped_existing=2 (1 in DB + 1 same-account token in batch), got %d (items=%+v)", res.SkippedExisting, res.Items)
+	}
+	if res.Failed != 1 {
+		t.Fatalf("expected failed=1, got %d", res.Failed)
+	}
+
+	accounts, err := env.store.ListAccounts(ctx)
+	if err != nil {
+		t.Fatalf("ListAccounts: %v", err)
+	}
+	if len(accounts) != 3 {
+		t.Fatalf("expected 3 total accounts in DB, got %d", len(accounts))
+	}
+}
+

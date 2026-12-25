@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -130,6 +131,267 @@ func (p *PoolService) AddAccountByCookie(ctx context.Context, alias, role string
 		role = model.AccountRoleWorker
 	}
 	return p.createAndVerifyAccount(ctx, alias, role, specialty, cookies)
+}
+
+type BatchCookieItemResult struct {
+	Line         int    `json:"line"`
+	Status       string `json:"status"` // imported | skipped_duplicate | skipped_existing | failed
+	AccountID    string `json:"account_id,omitempty"`
+	AccountAlias string `json:"account_alias,omitempty"`
+	Email        string `json:"email,omitempty"`
+	Message      string `json:"message,omitempty"`
+}
+
+type BatchCookieImportResult struct {
+	Total            int                     `json:"total"`
+	Imported         int                     `json:"imported"`
+	SkippedDuplicate int                     `json:"skipped_duplicate"`
+	SkippedExisting  int                     `json:"skipped_existing"`
+	Failed           int                     `json:"failed"`
+	Items            []BatchCookieItemResult `json:"items"`
+}
+
+func canonicalCookieKey(cookies map[string]string) string {
+	if tok := strings.TrimSpace(cookies[hark.SessionCookieName]); tok != "" {
+		return "s:" + tok
+	}
+	if tok := strings.TrimSpace(cookies[hark.LegacySessionCookie]); tok != "" {
+		return "l:" + tok
+	}
+	keys := make([]string, 0, len(cookies))
+	for k := range cookies {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(cookies[k])
+		b.WriteByte(';')
+	}
+	return b.String()
+}
+
+// BatchImportCookies parses one cookie/token per non-empty line, deduplicates identical tokens
+// and already-existing Hark accounts (by hark_user_id or email), and imports new valid accounts.
+func (p *PoolService) BatchImportCookies(ctx context.Context, rawText, singleAlias string) (*BatchCookieImportResult, error) {
+	normalized := strings.ReplaceAll(rawText, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+
+	type rawEntry struct {
+		line    int
+		cookies map[string]string
+		key     string
+	}
+
+	var entries []rawEntry
+	for idx, line := range strings.Split(normalized, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		cookies := hark.ParseCookieInput(trimmed)
+		entries = append(entries, rawEntry{
+			line:    idx + 1,
+			cookies: cookies,
+			key:     canonicalCookieKey(cookies),
+		})
+	}
+	if len(entries) == 0 {
+		return nil, errors.New("请至少输入一条 Cookie 或 Session Token")
+	}
+
+	res := &BatchCookieImportResult{
+		Total: len(entries),
+		Items: make([]BatchCookieItemResult, len(entries)),
+	}
+
+	// Step 1: Deduplicate invalid or repeated tokens within the pasted batch.
+	seenToken := make(map[string]int, len(entries))
+	toCheck := make([]int, 0, len(entries))
+	for i, e := range entries {
+		res.Items[i] = BatchCookieItemResult{Line: e.line}
+		if len(e.cookies) == 0 || e.key == "" {
+			res.Items[i].Status = "failed"
+			res.Items[i].Message = "无效的 Cookie 格式"
+			res.Failed++
+			continue
+		}
+		if firstLine, dup := seenToken[e.key]; dup {
+			res.Items[i].Status = "skipped_duplicate"
+			res.Items[i].Message = fmt.Sprintf("与第 %d 行重复，已跳过", firstLine)
+			res.SkippedDuplicate++
+			continue
+		}
+		seenToken[e.key] = e.line
+		toCheck = append(toCheck, i)
+	}
+
+	if len(toCheck) == 0 {
+		return res, nil
+	}
+
+	// Step 2: Validate sessions concurrently (bounded to 4 workers) before writing to DB.
+	cfg, _ := p.store.GetRuntimeSettings(ctx)
+	type sessOutcome struct {
+		sess *hark.SessionData
+		err  error
+	}
+	outcomes := make([]sessOutcome, len(entries))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for _, idx := range toCheck {
+		i := idx
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			c := hark.NewClient(entries[i].cookies, hark.WithBaseURL(cfg.HarkBaseURL), hark.WithTimezone(cfg.Timezone))
+			sess, err := c.GetSession(ctx)
+			outcomes[i] = sessOutcome{sess: sess, err: err}
+		}()
+	}
+	wg.Wait()
+
+	// Step 3: Load existing accounts from DB to skip any account already present (by hark_user_id or email)
+	// and track used aliases to prevent UNIQUE(alias) collisions.
+	existingAccounts, err := p.store.ListAccounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	existingByUserID := make(map[string]string, len(existingAccounts))
+	existingByEmail := make(map[string]string, len(existingAccounts))
+	usedAliases := make(map[string]bool, len(existingAccounts))
+	for _, a := range existingAccounts {
+		if a.HarkUserID != "" {
+			existingByUserID[a.HarkUserID] = a.Alias
+		}
+		if e := strings.ToLower(strings.TrimSpace(a.Email)); e != "" {
+			existingByEmail[e] = a.Alias
+		}
+		if al := strings.ToLower(strings.TrimSpace(a.Alias)); al != "" {
+			usedAliases[al] = true
+		}
+	}
+
+	type acceptedItem struct {
+		idx     int
+		alias   string
+		cookies map[string]string
+	}
+	var accepted []acceptedItem
+
+	for _, i := range toCheck {
+		out := outcomes[i]
+		if out.err != nil || out.sess == nil || out.sess.UserID == "" {
+			msg := "Cookie 无效或已过期"
+			if out.err != nil && !hark.IsAuthError(out.err) {
+				msg = out.err.Error()
+			}
+			res.Items[i].Status = "failed"
+			res.Items[i].Message = msg
+			res.Failed++
+			continue
+		}
+
+		uid := strings.TrimSpace(out.sess.UserID)
+		email := strings.TrimSpace(out.sess.Email)
+		emailKey := strings.ToLower(email)
+
+		if existingAlias, exists := existingByUserID[uid]; exists {
+			res.Items[i].Status = "skipped_existing"
+			res.Items[i].AccountAlias = existingAlias
+			res.Items[i].Email = email
+			res.Items[i].Message = fmt.Sprintf("账号已存在（%s），已跳过", existingAlias)
+			res.SkippedExisting++
+			continue
+		}
+		if emailKey != "" {
+			if existingAlias, exists := existingByEmail[emailKey]; exists {
+				res.Items[i].Status = "skipped_existing"
+				res.Items[i].AccountAlias = existingAlias
+				res.Items[i].Email = email
+				res.Items[i].Message = fmt.Sprintf("账号已存在（%s），已跳过", existingAlias)
+				res.SkippedExisting++
+				continue
+			}
+		}
+
+		// Determine a unique alias
+		alias := ""
+		if len(entries) == 1 && strings.TrimSpace(singleAlias) != "" {
+			alias = strings.TrimSpace(singleAlias)
+		} else if email != "" {
+			alias = strings.Split(email, "@")[0]
+		} else if strings.TrimSpace(out.sess.Name) != "" {
+			alias = strings.TrimSpace(out.sess.Name)
+		}
+		if alias == "" {
+			rnd, _ := crypto.RandomHex(2)
+			alias = "hark-" + rnd
+		}
+		for usedAliases[strings.ToLower(alias)] {
+			rnd, _ := crypto.RandomHex(2)
+			alias = alias + "-" + rnd
+		}
+
+		// Mark immediately so another cookie for the same Hark account in this batch is also skipped!
+		usedAliases[strings.ToLower(alias)] = true
+		existingByUserID[uid] = alias
+		if emailKey != "" {
+			existingByEmail[emailKey] = alias
+		}
+
+		accepted = append(accepted, acceptedItem{
+			idx:     i,
+			alias:   alias,
+			cookies: entries[i].cookies,
+		})
+	}
+
+	// Step 4: Create & verify/sync accepted accounts (bounded to 3 concurrent workers).
+	var mu sync.Mutex
+	semImport := make(chan struct{}, 3)
+	var wgImport sync.WaitGroup
+	for _, item := range accepted {
+		it := item
+		wgImport.Add(1)
+		go func() {
+			defer wgImport.Done()
+			semImport <- struct{}{}
+			defer func() { <-semImport }()
+
+			acc, err := p.createAndVerifyAccount(ctx, it.alias, model.AccountRoleWorker, nil, it.cookies)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				if acc != nil {
+					res.Items[it.idx].Status = "imported"
+					res.Items[it.idx].AccountID = acc.ID
+					res.Items[it.idx].AccountAlias = acc.Alias
+					res.Items[it.idx].Email = acc.Email
+					res.Items[it.idx].Message = "已保存但同步警告：" + err.Error()
+					res.Imported++
+				} else {
+					res.Items[it.idx].Status = "failed"
+					res.Items[it.idx].Message = err.Error()
+					res.Failed++
+				}
+				return
+			}
+			res.Items[it.idx].Status = "imported"
+			res.Items[it.idx].AccountID = acc.ID
+			res.Items[it.idx].AccountAlias = acc.Alias
+			res.Items[it.idx].Email = acc.Email
+			res.Items[it.idx].Message = "已接入并同步"
+			res.Imported++
+		}()
+	}
+	wgImport.Wait()
+
+	return res, nil
 }
 
 // ImportCookiesFromBrowser creates a new account or refreshes an existing account from captured browser cookies.

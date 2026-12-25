@@ -46,6 +46,7 @@
     settings: null,
     onboardMode: "browser",
     browserStatus: null,
+    batchCookieResult: null,
     overviewDigest: "",
     chatPollUntil: 0,
     otpEmail: "",
@@ -567,7 +568,10 @@
   async function navigate(view, id = null) {
     state.drawerOpen = false;
     stopChatPoll();
-    if (state.view === "onboarding" && view !== "onboarding") stopBrowserPoll();
+    if (state.view === "onboarding" && view !== "onboarding") {
+      stopBrowserPoll();
+      state.batchCookieResult = null;
+    }
     if (view === "task") state.taskResultRaw = false;
     if (view === "project" && (state.view !== "project" || state.viewId !== id)) {
       state.projectTab = "chat";
@@ -1238,17 +1242,21 @@
             </form>
           `
         ) : state.onboardMode === "cookie" ? `
-          <form id="cookie-import-form" style="max-width:560px;">
+          <form id="cookie-import-form" style="max-width:640px;">
             <div class="form-group">
-              <label>账号名称（可选）</label>
+              <div class="flex-between" style="margin-bottom:5px;">
+                <label style="margin:0;">Session Token / Cookie（每行一条，支持批量）</label>
+                <span class="muted" id="imp-cookie-count" style="font-size:11.5px;">0 条</span>
+              </div>
+              <textarea id="imp-cookie" rows="7" class="mono" style="min-height:150px;font-size:12.5px;" required placeholder="每行一条 __Secure-hark.session_token 或完整 Cookie 头&#10;支持一次粘贴多条，自动去重并跳过已有账号"></textarea>
+            </div>
+            <div class="form-group" style="max-width:340px;">
+              <label>账号名称（可选，仅单条时生效，多条自动按邮箱命名）</label>
               <input type="text" id="imp-alias" placeholder="留空自动按邮箱命名" />
             </div>
-            <div class="form-group">
-              <label>Session Token / Cookie</label>
-              <textarea id="imp-cookie" required placeholder="__Secure-hark.session_token 或完整 Cookie 头"></textarea>
-            </div>
-            <button type="submit" class="btn btn-primary">接入</button>
+            <button type="submit" class="btn btn-primary" id="btn-imp-cookie">批量校验并接入</button>
           </form>
+          ${state.batchCookieResult ? renderBatchCookieResult(state.batchCookieResult) : ""}
         ` : `
           <form id="otp-req-form" style="max-width:560px;">
             <div class="form-row">
@@ -1278,6 +1286,52 @@
             <button type="submit" class="btn btn-primary">验证并接入</button>
           </form>
         `}
+      </div>
+    `;
+  }
+
+  function renderBatchCookieResult(res) {
+    const statusMap = {
+      imported: ["badge-ok", "已接入"],
+      skipped_existing: ["badge-neutral", "已有，跳过"],
+      skipped_duplicate: ["badge-neutral", "重复，跳过"],
+      failed: ["badge-err", "失败"],
+    };
+    return `
+      <div class="mt-16" style="padding-top:16px;border-top:1px solid var(--border);">
+        <div class="flex-between mb-12">
+          <div class="flex-gap">
+            <strong style="font-size:13.5px;">导入结果</strong>
+            <span class="badge badge-ok">新增 ${res.imported || 0}</span>
+            ${(res.skipped_existing || 0) > 0 ? `<span class="badge badge-neutral">已有跳过 ${res.skipped_existing}</span>` : ""}
+            ${(res.skipped_duplicate || 0) > 0 ? `<span class="badge badge-neutral">重复跳过 ${res.skipped_duplicate}</span>` : ""}
+            ${(res.failed || 0) > 0 ? `<span class="badge badge-err">失败 ${res.failed}</span>` : ""}
+          </div>
+          <span class="muted" style="font-size:12px;">共 ${res.total || 0} 条</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:64px;">行号</th><th style="width:110px;">结果</th><th>账号 / 邮箱</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+              ${(res.items || []).map(it => {
+                const [cls, lbl] = statusMap[it.status] || ["badge-neutral", it.status];
+                const accCell = it.account_id
+                  ? `<a href="#" data-open-account="${esc(it.account_id)}" style="font-weight:550;">${esc(it.account_alias || it.email || it.account_id)}</a>${it.email ? `<div class="muted" style="font-size:11.5px;">${esc(it.email)}</div>` : ""}`
+                  : (it.email || it.account_alias ? `<div>${esc(it.account_alias || it.email)}</div>${it.email && it.account_alias ? `<div class="muted" style="font-size:11.5px;">${esc(it.email)}</div>` : ""}` : `<span class="muted">—</span>`);
+                return `
+                  <tr>
+                    <td class="mono muted">#${it.line}</td>
+                    <td><span class="badge ${cls}">${lbl}</span></td>
+                    <td>${accCell}</td>
+                    <td class="subtext" style="font-size:12.5px;">${esc(it.message || "")}</td>
+                  </tr>
+                `;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
       </div>
     `;
   }
@@ -1817,6 +1871,7 @@
     document.querySelectorAll("[data-open-account]").forEach(el => {
       el.onclick = (e) => {
         if (e.target.closest("button") && el.tagName !== "BUTTON") return;
+        if (el.tagName === "A") e.preventDefault();
         navigate("account", el.dataset.openAccount);
       };
     });
@@ -2117,18 +2172,47 @@
         render();
       };
     }
+    if ($("#imp-cookie")) {
+      const ta = $("#imp-cookie");
+      const updateCount = () => {
+        const n = ta.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean).length;
+        const el = $("#imp-cookie-count");
+        if (el) el.textContent = `${n} 条`;
+      };
+      ta.oninput = updateCount;
+      updateCount();
+    }
     if ($("#cookie-import-form")) {
       $("#cookie-import-form").onsubmit = async (e) => {
         e.preventDefault();
+        const btn = $("#btn-imp-cookie");
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = "正在校验并导入...";
+        }
         try {
-          const res = await api("/panel/api/accounts/cookie", {
+          const res = await api("/panel/api/accounts/cookies/batch", {
             method: "POST",
-            body: { alias: $("#imp-alias").value.trim(), cookie: $("#imp-cookie").value.trim() },
+            body: { alias: $("#imp-alias").value.trim(), cookies: $("#imp-cookie").value },
           });
-          if (res.warning) toast("已保存但校验失败：" + res.warning, "err");
-          else toast("已接入");
-          navigate("account", res.account.id);
-        } catch (err) { toast(err.message, "err"); }
+          await refreshSidebarAccounts();
+          if (res.total === 1 && res.imported === 1 && res.items?.[0]?.account_id) {
+            state.batchCookieResult = null;
+            toast(`已接入：${res.items[0].account_alias}`);
+            navigate("account", res.items[0].account_id);
+            return;
+          }
+          state.batchCookieResult = res;
+          const skipped = (res.skipped_duplicate || 0) + (res.skipped_existing || 0);
+          toast(`导入完成：新增 ${res.imported}，跳过 ${skipped}，失败 ${res.failed}`, res.failed > 0 && res.imported === 0 ? "err" : "ok");
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = "批量校验并接入";
+          }
+        }
       };
     }
     if ($("#otp-req-form")) {
